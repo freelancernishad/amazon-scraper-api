@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 from bottle import request, response, route
 
+import cache
 from cache import DontCache
 import docs_ui
 from amazon import image_search, influencers, products, rankings, schemas, search, sellers
@@ -58,12 +59,27 @@ def paginate(result, path, params):
 
 
 def handle(schema, impl, paginated):
-    """Validate -> call -> map errors: bad params 400, missing entity 404,
-    Amazon blocks / transport failures 502, anything else 500."""
+    """Validate -> cache lookup -> call -> cache store -> map errors:
+    bad params 400, missing entity 404, Amazon blocks / transport failures 502,
+    anything else 500. Pass ?fresh=true on any route to bypass cache."""
     raw = query_dict()
+    fresh_val = str(raw.pop("fresh", "") or "").strip().lower()
+    bypass_cache = fresh_val in ("1", "true", "yes", "on")
+
     data, error = load_query(schema, raw)
     if error:
         return json_response(error, 400)
+
+    cache_key = cache.make_key(request.path, data)
+    ttl = cache.ttl_for(request.path)
+    if not bypass_cache and ttl > 0:
+        cached_body = cache.get(cache_key)
+        if cached_body is not None:
+            response.status = 200
+            response.content_type = "application/json"
+            response.set_header("X-Cache", "HIT")
+            return cached_body
+
     try:
         result = impl(**data)
     except ValueError as e:
@@ -78,11 +94,18 @@ def handle(schema, impl, paginated):
         return json_response({"error": f"amazon request failed: {e}"}, 502)
     except Exception as e:
         return json_response({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    store_in_cache = True
     if isinstance(result, DontCache):       # an answer not worth caching
         result = result.data
+        store_in_cache = False
     if paginated:
         result = paginate(result, request.path, raw)
-    return json_response(result)
+    body = json_response(result)
+    response.set_header("X-Cache", "MISS")
+    if store_in_cache and ttl > 0:
+        cache.set(cache_key, body, ttl)
+    return body
 
 
 ENDPOINTS = [

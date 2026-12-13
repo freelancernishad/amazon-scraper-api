@@ -14,8 +14,11 @@ too, desktop and phone, while GB, DE, IN and JP still served C), so each
 US details call loaded its page twice and each reviews call five times
 for nothing.
 """
+from concurrent.futures import ThreadPoolExecutor
+import json
 import threading
 
+import cache
 from amazon import fetch, parsers as P, refs, sites
 from amazon.shared import context, fan_out, paged_result
 
@@ -169,7 +172,7 @@ def _first_offers(asin, country, language, postal_code):
 
 def details(product, country=None, language=None, postal_code=None):
     site, locale = context(country, language)
-    html, data = _product_data(product, site, locale, postal_code, want_reviews=True, attempts=REVIEW_ATTEMPTS_DETAILS)
+    html, data = _product_data(product, site, locale, postal_code, want_reviews=False, attempts=1)
     data["asin"] = data.get("asin") or product
     data["link"] = P.product_link(site, data["asin"])
     return fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code))
@@ -180,25 +183,35 @@ def full_details(product, country=None, language=None, postal_code=None,
     """All-in-one product endpoint: full details, consolidated pricing_summary,
     stock_summary, seller offers, and per-variant price/stock/image in one call."""
     site, locale = context(country, language)
-    html, data = _product_data(product, site, locale, postal_code, want_reviews=True, attempts=REVIEW_ATTEMPTS_DETAILS)
+
+    def _safe_offers(target_asin):
+        try:
+            res = offers(target_asin, country, language, postal_code=postal_code)
+            rows = res.get("offers") or []
+            total = (res.get("pagination") or {}).get("total_count")
+            return rows, (total if total is not None else len(rows))
+        except (fetch.AmazonUpstreamError, fetch.AmazonNotFound, fetch.AmazonBadRequest):
+            return [], None
+
+    # Fetch product page and offers in parallel when include_offers is enabled
+    if include_offers:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            page_fut = pool.submit(_product_data, product, site, locale, postal_code, False, 1)
+            offers_fut = pool.submit(_safe_offers, product)
+            html, data = page_fut.result()
+            offers_rows, offers_total = offers_fut.result()
+    else:
+        html, data = _product_data(product, site, locale, postal_code, want_reviews=False, attempts=1)
+        offers_rows, offers_total = [], None
+
     asin = data.get("asin") or product
     data["asin"] = asin
     data["link"] = P.product_link(site, asin)
 
     has_buybox_price = (data.get("price") or {}).get("amount") is not None
-    offers_rows = []
-    offers_total = None
 
-    if include_offers or not has_buybox_price:
-        try:
-            offers_res = offers(asin, country, language, postal_code=postal_code)
-            offers_rows = offers_res.get("offers") or []
-            offers_total = (offers_res.get("pagination") or {}).get("total_count")
-            if offers_total is None:
-                offers_total = len(offers_rows)
-        except (fetch.AmazonUpstreamError, fetch.AmazonNotFound, fetch.AmazonBadRequest):
-            offers_rows = []
-            offers_total = None
+    if not include_offers and not has_buybox_price:
+        offers_rows, offers_total = _safe_offers(asin)
 
     if not has_buybox_price and offers_rows:
         fill_from_offers(data, html, lambda: offers_rows)
@@ -283,7 +296,7 @@ def full_details(product, country=None, language=None, postal_code=None,
 
         fetched_map = {}
         if other_asins:
-            v_results = fan_out(_fetch_variant, other_asins, workers=3)
+            v_results = fan_out(_fetch_variant, other_asins, workers=5)
             for v_asin, res in zip(other_asins, v_results):
                 if isinstance(res, Exception):
                     fetched_map[v_asin] = {
@@ -356,7 +369,18 @@ def offers(product, country=None, language=None, page=1, condition="all", prime_
 
 def variations(product, country=None, language=None):
     site, locale = context(country, language)
-    _, data = _product_data(product, site, locale)
+    # Reuse cached /products/details response if already fetched (0ms, zero extra Amazon hit)
+    details_key = cache.make_key("/products/details", {
+        "product": product,
+        "country": site["country"],
+        "language": language,
+        "postal_code": None,
+    })
+    cached_details = cache.get(details_key)
+    if cached_details:
+        data = json.loads(cached_details)
+    else:
+        _, data = _product_data(product, site, locale)
     block = data.get("variations") or {"parent_asin": None, "current_asin": data.get("asin"), "dimensions": [], "products": [], "count": 0}
     return {"asin": data.get("asin") or product, "title": data.get("title"), "link": data.get("link"), **block,
             "country": site["country"], "domain": site["host"]}
@@ -408,7 +432,7 @@ def bulk(products, country=None, language=None, postal_code=None):
         data["asin"] = data.get("asin") or asin
         data["link"] = P.product_link(site, data["asin"])
         return _summary(fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code)))
-    results = fan_out(one, asins, workers=4)
+    results = fan_out(one, asins, workers=5)
     rows = []
     for asin, result in zip(asins, results):
         if isinstance(result, Exception):
