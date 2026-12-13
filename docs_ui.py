@@ -24,8 +24,8 @@ ENDPOINT_META = {
     },
     "/products/price-stock": {
         "group": "Products",
-        "title": "Fast Price, Stock & Title (Ultra-Fast Bulk)",
-        "summary": "Ultra-fast (~0.5s/item) price, stock status, title & seller lookup for up to 30 ASINs using Amazon's lightweight AJAX endpoint (~5x faster than /products/bulk).",
+        "title": "Fast Price, Stock, Title & Image (Ultra-Fast Bulk)",
+        "summary": "Ultra-fast (~0.5s/item) price, stock status, title, image & seller lookup for up to 30 ASINs using Amazon's lightweight AJAX endpoint (~5x faster than /products/bulk).",
         "examples": {"products": "B07QSFHT27,B07Y1ND3TB", "country": "US"},
     },
     "/products/details": {
@@ -263,6 +263,7 @@ SAMPLE_RESPONSES = {
                 "asin": "B07Y1ND3TB",
                 "title": "Blue Buffalo Health Bars Variety Pack Dog Biscuits, 16 oz, 3 ct",
                 "link": "https://www.amazon.com/dp/B07Y1ND3TB",
+                "image": "https://m.media-amazon.com/images/I/41rYAPNRvvL.jpg",
                 "price": {"amount": 14.89, "currency": "USD", "list_price": None, "savings_percent": None},
                 "is_in_stock": True,
                 "stock_status": "In Stock",

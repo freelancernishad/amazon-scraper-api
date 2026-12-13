@@ -1185,9 +1185,12 @@ def offers_page(html_text, site):
     for block in doc.select("#aod-offer"):
         offers.append(_offer(block, site, False))
     total = to_int(attr(first(doc, "#aod-total-offer-count"), "value"))
+    img_el = first(doc, "#aod-asin-image-id") or first(doc, "img[src*='media-amazon.com/images/I/']")
+    img_src = attr(img_el, "src") or attr(img_el, "data-src") if img_el is not None else None
     return {
         "asin": attr(first(doc, "#aod-asin-block-asin"), "value") or (re.search(r'data-asin="([A-Z0-9]{10})"', html_text) or [None, None])[1],
         "title": first_text(doc, "#aod-asin-title-text"),
+        "image": full_image(img_src) if img_src else None,
         "rating": {"average": rating_of(first_text(doc, "#aod-asin-reviews-star .a-icon-alt")), "count": to_int(first_text(doc, "#aod-asin-reviews-count-title"))}
         if first(doc, "#aod-asin-reviews") else None,
         "offers": offers,

@@ -513,7 +513,7 @@ def bulk(products, country=None, language=None, postal_code=None):
 
 
 def _price_stock_cache_key(asin, country, language, postal_code):
-    return cache.make_key("/products/_price_stock", {
+    return cache.make_key("/products/_price_stock_v2", {
         "asin": asin,
         "country": country,
         "language": language,
@@ -572,6 +572,7 @@ def price_stock(products, country=None, language=None, postal_code=None):
             "asin": asin,
             "title": parsed.get("title"),
             "link": P.product_link(site, asin),
+            "image": parsed.get("image"),
             "price": primary["price"] if primary else None,
             "is_in_stock": in_stock,
             "stock_status": "In Stock" if in_stock else "Out of Stock",

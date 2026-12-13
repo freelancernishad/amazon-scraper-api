@@ -12,6 +12,8 @@ from amazon.products import details
 from amazon.rankings import bestsellers
 from amazon.search import search
 
+import utils.transport
+import utils.session
 os.makedirs("output", exist_ok=True)
 
 
