@@ -30,8 +30,8 @@ ENDPOINT_META = {
     },
     "/products/details": {
         "group": "Products",
-        "title": "Product Details",
-        "summary": "Full product details: price, list price, stock, buybox, seller, images, specs, rating, variations & reviews.",
+        "title": "Product Details (Single or Bulk)",
+        "summary": "Full product details (price, stock, buybox, seller, images, specs, rating, variations) for 1 ASIN or up to 30 comma-separated ASINs in parallel.",
         "examples": {"product": "B07QSFHT27", "country": "US"},
     },
     "/products/bulk": {

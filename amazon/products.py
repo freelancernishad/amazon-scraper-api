@@ -179,18 +179,50 @@ def _summary_cache_key(asin, country, language, postal_code):
     })
 
 
-def details(product, country=None, language=None, postal_code=None):
-    site, locale = context(country, language)
-    html, data = _product_data(product, site, locale, postal_code, want_reviews=False, attempts=1)
-    data["asin"] = data.get("asin") or product
+def _single_details(asin, site, locale, country, language, postal_code):
+    single_key = cache.make_key("/products/details", {
+        "product": asin,
+        "country": site["country"],
+        "language": language,
+        "postal_code": postal_code,
+    })
+    cached = cache.get(single_key)
+    if cached is not None:
+        try:
+            return json.loads(cached)
+        except Exception:
+            pass
+    html, data = _product_data(asin, site, locale, postal_code, want_reviews=False, attempts=1)
+    data["asin"] = data.get("asin") or asin
     data["link"] = P.product_link(site, data["asin"])
     out = fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code))
+    cache.set(single_key, json.dumps(out, ensure_ascii=False), cache.ttl_for("/products/details"))
     cache.set(
         _summary_cache_key(out["asin"], site["country"], language, postal_code),
         json.dumps(_summary(out), ensure_ascii=False),
         cache.ttl_for("/products/bulk"),
     )
     return out
+
+
+def details(product, country=None, language=None, postal_code=None):
+    site, locale = context(country, language)
+    if isinstance(product, list):
+        asins = list(dict.fromkeys(product))[:BULK_MAX]
+
+        def one(asin):
+            return _single_details(asin, site, locale, country, language, postal_code)
+
+        results = fan_out(one, asins, workers=min(10, len(asins)))
+        rows = []
+        for asin, res in zip(asins, results):
+            if isinstance(res, Exception):
+                rows.append({"asin": asin, "error": str(res) or type(res).__name__})
+            else:
+                rows.append(res)
+        return {"products": rows, "count": len(rows), "country": site["country"], "domain": site["host"]}
+
+    return _single_details(product, site, locale, country, language, postal_code)
 
 
 def full_details(product, country=None, language=None, postal_code=None,

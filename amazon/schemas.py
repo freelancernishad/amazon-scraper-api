@@ -52,6 +52,34 @@ class ProductRefField(RefField):
     resolver = staticmethod(refs.resolve_product)
 
 
+class ProductOrListField(StrippedString):
+    """Single ASIN/URL (returns str) OR comma-separated ASINs/URLs up to 30 (returns list[str])."""
+
+    def __init__(self, max_items=30, **kwargs):
+        kwargs.setdefault("required", True)
+        self.max_items = max_items
+        super().__init__(**kwargs)
+
+    def _deserialize(self, value, attr, data, **kwargs):
+        value = super()._deserialize(value, attr, data, **kwargs)
+        if not value:
+            raise ValidationError("product is required.")
+        parts = [p.strip() for p in value.split(",") if p.strip()]
+        if not parts:
+            raise ValidationError("product is required.")
+        if len(parts) > self.max_items:
+            raise ValidationError(f"At most {self.max_items} products allowed per request.")
+        resolved = []
+        for item in parts:
+            try:
+                asin = refs.resolve_product(item)
+            except ValueError as e:
+                raise ValidationError(str(e))
+            if asin not in resolved:
+                resolved.append(asin)
+        return resolved[0] if len(resolved) == 1 else resolved
+
+
 class SellerRefField(RefField):
     resolver = staticmethod(refs.resolve_seller)
 
@@ -219,11 +247,13 @@ class ProductSchema(MarketplaceSchema):
     product = ProductRefField()
 
 
-class ProductDetailsSchema(ProductSchema):
+class ProductDetailsSchema(MarketplaceSchema):
+    product = ProductOrListField()
     postal_code = PostalCodeField()
 
 
-class FullProductSchema(ProductDetailsSchema):
+class FullProductSchema(ProductSchema):
+    postal_code = PostalCodeField()
     include_offers = Flag(load_default=True)
     include_variation_prices = Flag(load_default=True)
     max_variations = LimitField(default=10, max_size=30)
