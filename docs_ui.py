@@ -179,6 +179,313 @@ FIELD_HINTS = {
     "max_variations": "Max number of variants to fetch prices for (default 10, max 30)",
 }
 
+SAMPLE_RESPONSES = {
+    "/products/full": {
+        "asin": "B07QSFHT27",
+        "title": "PAVOI Gold Necklace for Women, 14K Gold Plated 1.5CT CZ Solitaire Choker",
+        "link": "https://www.amazon.com/dp/B07QSFHT27",
+        "brand": {"name": "PAVOI", "store_link": "https://www.amazon.com/stores/PAVOIJewelry/page/6D60F9B2-5B35-4871-AEF7-73C2BF359213"},
+        "price": {"amount": 13.45, "currency": "USD", "list_price": None, "savings_percent": None, "savings_amount": None, "unit_price": None},
+        "pricing_summary": {
+            "current_price": 13.45,
+            "currency": "USD",
+            "list_price": None,
+            "savings_amount": None,
+            "savings_percent": None,
+            "lowest_new_price": 13.45,
+            "lowest_offer_price": 13.45,
+            "has_buybox": True,
+            "price_source": "buybox",
+        },
+        "stock_summary": {
+            "is_in_stock": True,
+            "status_text": "In Stock",
+            "quantity_left": None,
+            "is_fulfilled_by_amazon": True,
+            "is_sold_by_amazon": False,
+            "ships_from": "Amazon.com",
+            "seller_name": "PAVOI Jewelry",
+        },
+        "availability": {"text": "In Stock", "is_in_stock": True, "quantity_left": None},
+        "rating": {"average": 4.4, "count": 19489, "histogram": {"5_star": 72, "4_star": 12, "3_star": 7, "2_star": 3, "1_star": 6}},
+        "bought_past_month": 6000,
+        "categories": [{"name": "Clothing, Shoes & Jewelry", "node_id": "7141123011"}],
+        "images": [{"link": "https://m.media-amazon.com/images/I/61KPcuen7IL._AC_SL1500_.jpg", "variant": "MAIN"}],
+        "variations": {
+            "parent_asin": "B0HTVSYNJC",
+            "current_asin": "B07QSFHT27",
+            "count": 5,
+            "prices_fetched_count": 5,
+            "products": [
+                {
+                    "asin": "B07QSFHT27",
+                    "attributes": {"Color": "Yellow Gold", "Set name": "Round Cut"},
+                    "is_current": True,
+                    "price": {"amount": 13.45, "currency": "USD"},
+                    "is_in_stock": True,
+                    "image": "https://m.media-amazon.com/images/I/61KPcuen7IL._AC_SL1500_.jpg",
+                    "price_fetched": True,
+                },
+                {
+                    "asin": "B07QTFTCV2",
+                    "attributes": {"Color": "White Gold", "Set name": "Round Cut"},
+                    "is_current": False,
+                    "price": {"amount": 14.95, "currency": "USD"},
+                    "is_in_stock": True,
+                    "image": "https://m.media-amazon.com/images/I/61n6j7tPrvL._AC_SL1500_.jpg",
+                    "price_fetched": True,
+                },
+            ],
+        },
+        "offers": [
+            {
+                "condition": "New",
+                "price": {"amount": 13.45, "currency": "USD"},
+                "seller": {"name": "PAVOI Jewelry", "id": "A1H1EU8178QTRH", "rating": 4.0},
+                "ships_from": "Amazon.com",
+                "is_fulfilled_by_amazon": True,
+                "is_pinned": True,
+            }
+        ],
+        "offers_count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/details": {
+        "asin": "B07QSFHT27",
+        "title": "PAVOI Gold Necklace for Women, 14K Gold Plated 1.5CT CZ Solitaire Choker",
+        "link": "https://www.amazon.com/dp/B07QSFHT27",
+        "brand": {"name": "PAVOI", "store_link": "https://www.amazon.com/stores/PAVOIJewelry/page/6D60F9B2-5B35-4871-AEF7-73C2BF359213"},
+        "price": {"amount": 13.45, "currency": "USD", "list_price": None},
+        "availability": {"text": "In Stock", "is_in_stock": True, "quantity_left": None},
+        "buybox": {"seller": {"name": "PAVOI Jewelry", "id": "A1H1EU8178QTRH"}, "is_fulfilled_by_amazon": False},
+        "rating": {"average": 4.4, "count": 19489},
+        "bought_past_month": 6000,
+        "details": {"material": "Yellow Gold", "metal_type": "14k gold plated"},
+        "images": [{"link": "https://m.media-amazon.com/images/I/61KPcuen7IL._AC_SL1500_.jpg", "variant": "MAIN"}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/bulk": {
+        "products": [
+            {
+                "asin": "B07QSFHT27",
+                "title": "PAVOI Gold Necklace for Women, 14K Gold Plated 1.5CT CZ Solitaire Choker",
+                "link": "https://www.amazon.com/dp/B07QSFHT27",
+                "brand": "PAVOI",
+                "price": {"amount": 13.45, "currency": "USD"},
+                "availability": {"text": "In Stock", "is_in_stock": True},
+                "rating": {"average": 4.4, "count": 19489},
+                "image": "https://m.media-amazon.com/images/I/61KPcuen7IL._AC_SL1500_.jpg",
+            }
+        ],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/offers": {
+        "count": 4,
+        "per_page": 10,
+        "current_page": 1,
+        "total_pages": 1,
+        "next": None,
+        "previous": None,
+        "asin": "B07Y1ND3TB",
+        "condition": "all",
+        "offers": [
+            {
+                "condition": "New",
+                "price": {"amount": 14.89, "currency": "USD"},
+                "seller": {"name": "Amazon.com", "id": None},
+                "ships_from": "Amazon.com",
+                "is_fulfilled_by_amazon": True,
+                "is_sold_by_amazon": True,
+                "is_pinned": True,
+            }
+        ],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/variations": {
+        "asin": "B07QSFHT27",
+        "title": "PAVOI Gold Necklace for Women",
+        "parent_asin": "B0HTVSYNJC",
+        "current_asin": "B07QSFHT27",
+        "dimensions": [{"key": "color_name", "name": "Color", "values": ["Rose Gold", "White Gold", "Yellow Gold"]}],
+        "products": [
+            {"asin": "B07QSFHT27", "attributes": {"Color": "Yellow Gold"}, "link": "https://www.amazon.com/dp/B07QSFHT27", "is_current": True}
+        ],
+        "count": 5,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/reviews": {
+        "asin": "B07QSFHT27",
+        "title": "PAVOI Gold Necklace for Women",
+        "rating": {"average": 4.4, "count": 19489, "histogram": {"5_star": 72, "4_star": 12, "3_star": 7, "2_star": 3, "1_star": 6}},
+        "customers_say": {"summary": "Customers love the sparkle and great value for the price.", "is_ai_generated": True, "aspects": []},
+        "reviews": [],
+        "count": 0,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/lookup": {
+        "identifier": "0194253408352",
+        "products": [{"asin": "B0BDHWDR12", "title": "Apple AirPods Pro (2nd Generation)", "price": {"amount": 189.99, "currency": "USD"}}],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/search-by-image": {
+        "image": "https://m.media-amazon.com/images/I/61n6j7tPrvL._AC_SL1500_.jpg",
+        "products": [
+            {"asin": "B07QSFHT27", "title": "PAVOI 14K Gold Plated Necklace", "price": {"amount": 13.45, "currency": "USD"}, "rating": {"average": 4.4, "count": 19489}}
+        ],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/search": {
+        "count": 1000,
+        "per_page": 16,
+        "current_page": 1,
+        "total_pages": 20,
+        "next": "http://localhost:8000/search?query=raspberry+pi&country=US&page=2",
+        "previous": None,
+        "query": "raspberry pi",
+        "products": [
+            {
+                "position": 1,
+                "asin": "B0CRSNCJ6Y",
+                "title": "Raspberry Pi 5 8GB",
+                "link": "https://www.amazon.com/dp/B0CRSNCJ6Y",
+                "price": {"amount": 89.95, "currency": "USD"},
+                "rating": {"average": 4.7, "count": 1240},
+                "is_prime": True,
+                "image": "https://m.media-amazon.com/images/I/71example.jpg",
+            }
+        ],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/search/autocomplete": {
+        "query": "laptop",
+        "suggestions": [{"value": "laptop", "category": None}, {"value": "laptop stand", "category": None}],
+        "count": 2,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/categories": {
+        "categories": [{"id": "electronics", "name": "Electronics"}, {"id": "fashion", "name": "Clothing, Shoes & Jewelry"}],
+        "count": 2,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/categories/tree": {
+        "node_id": "172282",
+        "name": "Electronics",
+        "parents": [],
+        "children": [{"node_id": "541966", "name": "Computers & Accessories"}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/categories/products": {
+        "count": 1000,
+        "per_page": 24,
+        "current_page": 1,
+        "total_pages": 20,
+        "node_id": "172282",
+        "products": [{"asin": "B09V3KXJPB", "title": "Example Electronics Item", "price": {"amount": 49.99, "currency": "USD"}}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/best-sellers": {
+        "count": 100,
+        "per_page": 50,
+        "current_page": 1,
+        "total_pages": 2,
+        "list_type": "best_sellers",
+        "category": "electronics",
+        "products": [{"rank": 1, "asin": "B09V3KXJPB", "title": "Top Electronics Item", "price": {"amount": 29.99, "currency": "USD"}}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/best-sellers/categories": {
+        "category": "",
+        "categories": [{"name": "Electronics", "slug": "electronics", "link": "https://www.amazon.com/gp/bestsellers/electronics"}],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/deals": {
+        "count": 200,
+        "per_page": 30,
+        "current_page": 1,
+        "total_pages": 7,
+        "deals": [{"asin": "B09V3KXJPB", "title": "Limited Time Deal Item", "price": {"amount": 19.99, "currency": "USD", "list_price": 39.99, "savings_percent": 50}}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/sellers/details": {
+        "seller_id": "A1H1EU8178QTRH",
+        "name": "PAVOI Jewelry",
+        "rating": {"average": 4.0, "positive_percent": 74, "count": 50373},
+        "business_name": "PAVOI LLC",
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/sellers/feedback": {
+        "count": 50373,
+        "per_page": 5,
+        "current_page": 1,
+        "total_pages": 1000,
+        "seller_id": "A1H1EU8178QTRH",
+        "feedback": [{"rating": 5, "text": "Fast shipping and great quality!", "author": "Jane D.", "date": "2026-12-01"}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/sellers/products": {
+        "count": 120,
+        "per_page": 16,
+        "current_page": 1,
+        "total_pages": 8,
+        "seller_id": "A1H1EU8178QTRH",
+        "products": [{"asin": "B07QSFHT27", "title": "PAVOI Gold Necklace", "price": {"amount": 13.45, "currency": "USD"}}],
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/influencers/details": {
+        "influencer": "shop",
+        "name": "Amazon Influencer Storefront",
+        "link": "https://www.amazon.com/shop/shop",
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/influencers/posts": {
+        "influencer": "shop",
+        "posts": [{"id": "1N84PQ3CI4NW0", "title": "Favorite Finds", "type": "list"}],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/influencers/posts/products": {
+        "post": "1N84PQ3CI4NW0",
+        "products": [{"asin": "B07QSFHT27", "title": "PAVOI Gold Necklace", "price": {"amount": 13.45, "currency": "USD"}}],
+        "count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/scrape": {
+        "page_type": "product",
+        "url": "https://www.amazon.com/dp/B07QSFHT27",
+        "country": "US",
+        "asin": "B07QSFHT27",
+        "title": "PAVOI Gold Necklace for Women",
+        "price": {"amount": 13.45, "currency": "USD"},
+        "availability": {"text": "In Stock", "is_in_stock": True},
+    },
+}
+
 
 def _describe_field(name, field):
     param_name = field.data_key or name
@@ -235,6 +542,7 @@ def build_spec(endpoints):
             "summary": meta.get("summary", ""),
             "paginated": bool(paginated),
             "examples": meta.get("examples", {}),
+            "sample_response": SAMPLE_RESPONSES.get(path),
             "params": params,
         })
     return {
@@ -331,6 +639,9 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .status-err { background: rgba(248, 113, 113, 0.16); color: var(--red); }
 
   .response-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; max-height: 62vh; overflow: auto; margin: 0; white-space: pre; }
+  .tab-bar { display: inline-flex; gap: 6px; }
+  .tab-btn { padding: 4px 10px; font-size: 11.5px; border-radius: 5px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+  .tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(255, 153, 0, 0.4); font-weight: 700; }
   .j-key { color: #93c5fd; }
   .j-str { color: #86efac; }
   .j-num { color: #fbbf24; }
@@ -360,6 +671,8 @@ DOCS_HTML = r"""<!DOCTYPE html>
 let SPEC = null;
 let ACTIVE = null;
 let LAST_JSON = "";
+let EXAMPLE_JSON = "";
+let ACTIVE_TAB = "example";
 
 function escHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -456,15 +769,39 @@ function clearForm() {
   updateSnippets();
 }
 
+function setResponseTab(tab) {
+  ACTIVE_TAB = tab;
+  const exBtn = document.getElementById("tab-example");
+  const liveBtn = document.getElementById("tab-live");
+  const outEl = document.getElementById("response-out");
+  if (!exBtn || !liveBtn || !outEl) return;
+  exBtn.classList.toggle("active", tab === "example");
+  liveBtn.classList.toggle("active", tab === "live");
+  if (tab === "example") {
+    outEl.style.color = "";
+    outEl.innerHTML = EXAMPLE_JSON ? highlightJson(EXAMPLE_JSON) : '<span style="color: var(--muted)">No example available.</span>';
+  } else {
+    if (LAST_JSON) {
+      outEl.style.color = "";
+      outEl.innerHTML = highlightJson(LAST_JSON);
+    } else {
+      outEl.style.color = "var(--muted)";
+      outEl.textContent = 'No live response yet. Click "Send Request" to fetch live data.';
+    }
+  }
+}
+
 async function sendRequest() {
   const btn = document.getElementById("send-btn");
   const statusBar = document.getElementById("status-bar");
   const outEl = document.getElementById("response-out");
   const url = buildUrl();
 
+  setResponseTab("live");
   btn.disabled = true;
   btn.textContent = "Fetching from Amazon…";
   statusBar.innerHTML = `<span style="color: var(--muted)">Requesting…</span>`;
+  outEl.style.color = "var(--muted)";
   outEl.textContent = "Waiting for response…";
   LAST_JSON = "";
 
@@ -484,6 +821,7 @@ async function sendRequest() {
       <span class="status-pill ${okClass}">${resp.status} ${escHtml(resp.statusText || "")}</span>
       <span style="color: var(--muted)">${elapsed} ms</span>
       <span style="color: var(--muted)">${kb} KB</span>`;
+    outEl.style.color = "";
     outEl.innerHTML = highlightJson(formatted);
   } catch (err) {
     statusBar.innerHTML = `<span class="status-pill status-err">NETWORK ERROR</span>`;
@@ -598,21 +936,29 @@ function selectEndpoint(ep) {
           <pre id="preview-curl" class="code-box"></pre>
 
           <div class="section-label">
-            <span>Response JSON</span>
+            <div class="tab-bar">
+              <button type="button" id="tab-example" class="tab-btn active">Example Response</button>
+              <button type="button" id="tab-live" class="tab-btn">Live Response</button>
+            </div>
             <button type="button" id="copy-json-btn">Copy JSON</button>
           </div>
-          <pre id="response-out" class="response-pre" style="color: var(--muted)">No response yet.</pre>
+          <pre id="response-out" class="response-pre"></pre>
         </div>
       </section>
     </div>
   `;
+
+  LAST_JSON = "";
+  EXAMPLE_JSON = ep.sample_response ? JSON.stringify(ep.sample_response, null, 2) : "";
 
   document.getElementById("fill-btn").onclick = fillExamples;
   document.getElementById("clear-btn").onclick = clearForm;
   document.getElementById("param-form").onsubmit = (e) => { e.preventDefault(); sendRequest(); };
   document.getElementById("copy-url-btn").onclick = (e) => copyText(buildUrl(), e.target);
   document.getElementById("copy-curl-btn").onclick = (e) => copyText(`curl "${buildUrl()}"`, e.target);
-  document.getElementById("copy-json-btn").onclick = (e) => copyText(LAST_JSON || "", e.target);
+  document.getElementById("copy-json-btn").onclick = (e) => copyText((ACTIVE_TAB === "live" ? LAST_JSON : EXAMPLE_JSON) || "", e.target);
+  document.getElementById("tab-example").onclick = () => setResponseTab("example");
+  document.getElementById("tab-live").onclick = () => setResponseTab("live");
 
   for (const p of ep.params) {
     const el = document.getElementById("p_" + p.name);
@@ -621,6 +967,7 @@ function selectEndpoint(ep) {
   }
 
   fillExamples();
+  setResponseTab("example");
 }
 
 async function init() {
