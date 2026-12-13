@@ -81,6 +81,7 @@ def handle(schema, impl, paginated):
             return cached_body
 
     try:
+        cache.set_bypass(bypass_cache)
         result = impl(**data)
     except ValueError as e:
         return json_response({"error": str(e)}, 400)
@@ -94,6 +95,8 @@ def handle(schema, impl, paginated):
         return json_response({"error": f"amazon request failed: {e}"}, 502)
     except Exception as e:
         return json_response({"error": f"{type(e).__name__}: {e}"}, 500)
+    finally:
+        cache.set_bypass(False)
 
     store_in_cache = True
     if isinstance(result, DontCache):       # an answer not worth caching
@@ -111,6 +114,7 @@ def handle(schema, impl, paginated):
 ENDPOINTS = [
     # path, schema, function, paginated
     ("/products/full", schemas.FullProductSchema, products.full_details, False),
+    ("/products/price-stock", schemas.BulkSchema, products.price_stock, False),
     ("/products/details", schemas.ProductDetailsSchema, products.details, False),
     ("/search/autocomplete", schemas.AutocompleteSchema, search.autocomplete, False),
     ("/search", schemas.SearchSchema, search.search, True),

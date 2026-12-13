@@ -30,6 +30,7 @@ DEFAULT_TTL = int(os.environ.get("CACHE_DEFAULT_TTL", "1800"))
 # Per-route TTL in seconds (overridable via CACHE_DEFAULT_TTL for price routes)
 ROUTE_TTLS = {
     "/products/full": DEFAULT_TTL,
+    "/products/price-stock": DEFAULT_TTL,
     "/products/details": DEFAULT_TTL,
     "/products/bulk": DEFAULT_TTL,
     "/products/offers": DEFAULT_TTL,
@@ -57,6 +58,16 @@ ROUTE_TTLS = {
 _lock = threading.Lock()
 _conn = None
 _writes = 0
+_local = threading.local()
+
+
+def set_bypass(flag):
+    """When True on this thread, cache.get() returns None (used by ?fresh=true)."""
+    _local.bypass = bool(flag)
+
+
+def is_bypassed():
+    return bool(getattr(_local, "bypass", False))
 
 
 def _db():
@@ -91,7 +102,7 @@ def ttl_for(path):
 
 def get(key):
     """Return cached raw JSON string if present and unexpired, else None."""
-    if not CACHE_ENABLED:
+    if not CACHE_ENABLED or is_bypassed():
         return None
     now = time.time()
     try:

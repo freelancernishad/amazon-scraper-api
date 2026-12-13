@@ -22,6 +22,12 @@ ENDPOINT_META = {
             "max_variations": "10",
         },
     },
+    "/products/price-stock": {
+        "group": "Products",
+        "title": "Fast Price, Stock & Title (Ultra-Fast Bulk)",
+        "summary": "Ultra-fast (~0.5s/item) price, stock status, title & seller lookup for up to 30 ASINs using Amazon's lightweight AJAX endpoint (~5x faster than /products/bulk).",
+        "examples": {"products": "B07QSFHT27,B07Y1ND3TB", "country": "US"},
+    },
     "/products/details": {
         "group": "Products",
         "title": "Product Details",
@@ -31,7 +37,7 @@ ENDPOINT_META = {
     "/products/bulk": {
         "group": "Products",
         "title": "Bulk Products",
-        "summary": "Summary (price, stock, rating, image, brand) for up to 10 comma-separated ASINs or Amazon links.",
+        "summary": "Summary (price, stock, rating, image, brand) for up to 30 comma-separated ASINs or Amazon links.",
         "examples": {"products": "B07QSFHT27,B09V3KXJPB", "country": "US"},
     },
     "/products/offers": {
@@ -158,7 +164,7 @@ ENDPOINT_META = {
 
 FIELD_HINTS = {
     "product": "ASIN (e.g. B07QSFHT27) or any Amazon product URL",
-    "products": "Up to 10 comma-separated ASINs or product URLs",
+    "products": "Up to 30 comma-separated ASINs or product URLs",
     "country": "2-letter marketplace ISO code (default US; auto-detected from URL)",
     "language": "Storefront locale, e.g. en_US, de_DE, fr_FR",
     "postal_code": "Local delivery ZIP/postal code for accurate buybox & shipping",
@@ -248,6 +254,28 @@ SAMPLE_RESPONSES = {
             }
         ],
         "offers_count": 1,
+        "country": "US",
+        "domain": "www.amazon.com",
+    },
+    "/products/price-stock": {
+        "products": [
+            {
+                "asin": "B07Y1ND3TB",
+                "title": "Blue Buffalo Health Bars Variety Pack Dog Biscuits, 16 oz, 3 ct",
+                "link": "https://www.amazon.com/dp/B07Y1ND3TB",
+                "price": {"amount": 14.89, "currency": "USD", "list_price": None, "savings_percent": None},
+                "is_in_stock": True,
+                "stock_status": "In Stock",
+                "max_quantity": None,
+                "has_buybox": True,
+                "offers_count": 4,
+                "lowest_new_price": 14.89,
+                "seller": "Amazon.com",
+                "is_fulfilled_by_amazon": True,
+                "is_prime": False,
+            }
+        ],
+        "count": 1,
         "country": "US",
         "domain": "www.amazon.com",
     },

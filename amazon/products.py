@@ -480,6 +480,97 @@ def bulk(products, country=None, language=None, postal_code=None):
     return {"products": rows, "count": len(rows), "country": site["country"], "domain": site["host"]}
 
 
+def _price_stock_cache_key(asin, country, language, postal_code):
+    return cache.make_key("/products/_price_stock", {
+        "asin": asin,
+        "country": country,
+        "language": language,
+        "postal_code": postal_code,
+    })
+
+
+def price_stock(products, country=None, language=None, postal_code=None):
+    """Ultra-fast bulk price, stock & title lookup for up to 30 ASINs.
+
+    Uses Amazon's lightweight aodAjaxMain fragment (~40-100 KB, ~0.5s) instead
+    of full /dp/ product pages (~2.5 MB, ~3.5s) — ~5x faster for price/stock sync.
+    """
+    site, locale = context(country, language)
+    asins = list(dict.fromkeys(products))[:BULK_MAX]
+    ttl = cache.ttl_for("/products/price-stock")
+
+    cached_rows = {}
+    to_fetch = []
+    for asin in asins:
+        raw = cache.get(_price_stock_cache_key(asin, site["country"], language, postal_code))
+        if raw is not None:
+            try:
+                cached_rows[asin] = json.loads(raw)
+                continue
+            except Exception:
+                pass
+        to_fetch.append(asin)
+
+    def one(asin):
+        params = {"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"}
+        html = fetch.ajax(
+            site["country"],
+            "/gp/product/ajax/aodAjaxMain",
+            params,
+            referer=P.product_link(site, asin),
+            locate=True,
+            postal_code=postal_code,
+            language=locale,
+            label=f"price_stock {asin}",
+        )
+        parsed = P.offers_page(html, site)
+        offers_rows = parsed.get("offers") or []
+        priced = [o for o in offers_rows if (o.get("price") or {}).get("amount") is not None]
+        pinned = next((o for o in priced if o.get("is_pinned")), None)
+        new_priced = [o for o in priced if (o.get("condition") or "").lower().startswith(NEW_CONDITIONS)]
+        primary = pinned or (new_priced[0] if new_priced else (priced[0] if priced else None))
+
+        lowest_new = min((o["price"]["amount"] for o in new_priced), default=None)
+        in_stock = primary is not None
+        total_other = parsed.get("other_offers_count")
+        pinned_count = sum(1 for o in offers_rows if o.get("is_pinned"))
+        offers_count = (total_other + pinned_count) if total_other is not None else len(offers_rows)
+
+        row = {
+            "asin": asin,
+            "title": parsed.get("title"),
+            "link": P.product_link(site, asin),
+            "price": primary["price"] if primary else None,
+            "is_in_stock": in_stock,
+            "stock_status": "In Stock" if in_stock else "Out of Stock",
+            "max_quantity": primary.get("max_quantity") if primary else None,
+            "has_buybox": bool(pinned),
+            "offers_count": offers_count,
+            "lowest_new_price": lowest_new,
+            "seller": (primary.get("seller") or {}).get("name") if primary else None,
+            "is_fulfilled_by_amazon": bool(primary.get("is_fulfilled_by_amazon")) if primary else False,
+            "is_prime": bool(primary.get("is_prime")) if primary else False,
+        }
+        cache.set(
+            _price_stock_cache_key(asin, site["country"], language, postal_code),
+            json.dumps(row, ensure_ascii=False),
+            ttl,
+        )
+        return row
+
+    fetched = {}
+    if to_fetch:
+        results = fan_out(one, to_fetch, workers=min(10, len(to_fetch)))
+        for asin, result in zip(to_fetch, results):
+            if isinstance(result, Exception):
+                fetched[asin] = {"asin": asin, "error": str(result) or type(result).__name__}
+            else:
+                fetched[asin] = result
+
+    rows = [cached_rows[asin] if asin in cached_rows else fetched[asin] for asin in asins]
+    return {"products": rows, "count": len(rows), "country": site["country"], "domain": site["host"]}
+
+
 def scrape_url(url, language=None, postal_code=None):
     """Any Amazon link -> the matching endpoint's result (+ `page_type`)."""
     from amazon import influencers, rankings, search, sellers
