@@ -96,10 +96,10 @@ class PostalCodeField(StrippedString):
 
 
 class AsinListField(CommaListField):
-    """Comma-separated ASINs / product links (max 10)."""
+    """Comma-separated ASINs / product links (max 30)."""
 
     def __init__(self, **kwargs):
-        kwargs.setdefault("max_items", 10)
+        kwargs.setdefault("max_items", 30)
         kwargs.pop("required", True)
         super().__init__(upper=False, **kwargs)
         # CommaListField defaults to optional; this one is mandatory.

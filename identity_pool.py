@@ -98,7 +98,7 @@ class Identity:
 class Pool:
     def __init__(self, name, mint, *, mode="shared", kinds=("use",), budget=None, max_age=None,
                  mint_ahead_at=None, mint_wait=60.0, mints_per_minute=None, min_interval=None,
-                 seed=None, exit_pool=None, on_retire=None):
+                 seed=None, exit_pool=None, on_retire=None, wait_for_lent=True):
         """mint(key, hint) -> Identity | value. Every knob but `mode`,
         `kinds`, `seed` and `exit_pool` may be a callable read on use (pass
         `lambda: config.SITE_X` so a test or a live knob change applies).
@@ -131,6 +131,7 @@ class Pool:
         self._seed = dict(seed or {})
         self.exit_pool = exit_pool
         self.on_retire = on_retire
+        self.wait_for_lent = wait_for_lent
         self._cond = threading.Condition()
         self._current = {}      # shared: key -> Identity
         self._spare = {}        # shared: key -> Identity minted ahead
@@ -491,6 +492,8 @@ class Pool:
                 if ident is not None:
                     self._lend_locked(key, ident, kind)
                     return ident
+                if not self.wait_for_lent:
+                    break
                 now = time.monotonic()
                 coming = self._minting.get(key, 0) + sum(
                     1 for i in self._lent.get(key, ()) if self.left(i, kind) > 0)

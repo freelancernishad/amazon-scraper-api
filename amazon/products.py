@@ -29,7 +29,7 @@ REVIEW_ATTEMPTS_REVIEWS = 5      # … on /products/reviews (reviews are the who
 # (the session pool retires every session within AMAZON_SESSION_MAX_AGE, so fresh sessions keep sampling).
 REVIEWS_HIDDEN_STREAK = 8
 OFFERS_PER_PAGE = 10
-BULK_MAX = 10
+BULK_MAX = 30
 CONDITIONS = {"all": None, "new": "new", "used": "usedAcceptable", "used_like_new": "usedLikeNew",
               "used_very_good": "usedVeryGood", "used_good": "usedGood", "used_acceptable": "usedAcceptable",
               "collectible": "collectible"}
@@ -170,12 +170,27 @@ def _first_offers(asin, country, language, postal_code):
     return lambda: offers(asin, country, language, postal_code=postal_code)["offers"]
 
 
+def _summary_cache_key(asin, country, language, postal_code):
+    return cache.make_key("/products/_summary", {
+        "asin": asin,
+        "country": country,
+        "language": language,
+        "postal_code": postal_code,
+    })
+
+
 def details(product, country=None, language=None, postal_code=None):
     site, locale = context(country, language)
     html, data = _product_data(product, site, locale, postal_code, want_reviews=False, attempts=1)
     data["asin"] = data.get("asin") or product
     data["link"] = P.product_link(site, data["asin"])
-    return fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code))
+    out = fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code))
+    cache.set(
+        _summary_cache_key(out["asin"], site["country"], language, postal_code),
+        json.dumps(_summary(out), ensure_ascii=False),
+        cache.ttl_for("/products/bulk"),
+    )
+    return out
 
 
 def full_details(product, country=None, language=None, postal_code=None,
@@ -426,19 +441,42 @@ def _summary(data):
 def bulk(products, country=None, language=None, postal_code=None):
     site, locale = context(country, language)
     asins = list(dict.fromkeys(products))[:BULK_MAX]
+    ttl = cache.ttl_for("/products/bulk")
+
+    cached_rows = {}
+    to_fetch = []
+    for asin in asins:
+        raw = cache.get(_summary_cache_key(asin, site["country"], language, postal_code))
+        if raw is not None:
+            try:
+                cached_rows[asin] = json.loads(raw)
+                continue
+            except Exception:
+                pass
+        to_fetch.append(asin)
 
     def one(asin):
         html, data = _product_data(asin, site, locale, postal_code)
         data["asin"] = data.get("asin") or asin
         data["link"] = P.product_link(site, data["asin"])
-        return _summary(fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code)))
-    results = fan_out(one, asins, workers=5)
-    rows = []
-    for asin, result in zip(asins, results):
-        if isinstance(result, Exception):
-            rows.append({"asin": asin, "error": str(result) or type(result).__name__})
-        else:
-            rows.append(result)
+        summary = _summary(fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code)))
+        cache.set(
+            _summary_cache_key(asin, site["country"], language, postal_code),
+            json.dumps(summary, ensure_ascii=False),
+            ttl,
+        )
+        return summary
+
+    fetched = {}
+    if to_fetch:
+        results = fan_out(one, to_fetch, workers=min(10, len(to_fetch)))
+        for asin, result in zip(to_fetch, results):
+            if isinstance(result, Exception):
+                fetched[asin] = {"asin": asin, "error": str(result) or type(result).__name__}
+            else:
+                fetched[asin] = result
+
+    rows = [cached_rows[asin] if asin in cached_rows else fetched[asin] for asin in asins]
     return {"products": rows, "count": len(rows), "country": site["country"], "domain": site["host"]}
 
 

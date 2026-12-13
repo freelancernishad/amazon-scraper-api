@@ -340,7 +340,8 @@ _sessions = identity_pool.Pool(
     "amazon", _mint, mode="exclusive",
     budget=lambda: config.AMAZON_SESSION_USES,
     max_age=lambda: config.AMAZON_SESSION_MAX_AGE,
-    on_retire=lambda ident, reason: ident.close())
+    on_retire=lambda ident, reason: ident.close(),
+    wait_for_lent=False)
 
 
 def _gateway_for(country):
