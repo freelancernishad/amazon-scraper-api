@@ -49,9 +49,9 @@ if not defined PY_EXE (
 if not defined PY_EXE (
     echo   Python not found. Installing Python 3.12 via winget...
     winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
-    if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" (
-        set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    )
+    if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+    if not defined PY_EXE if exist "C:\Program Files\Python312\python.exe" set "PY_EXE=C:\Program Files\Python312\python.exe"
+    if not defined PY_EXE if exist "C:\Python312\python.exe" set "PY_EXE=C:\Python312\python.exe"
 )
 
 if not defined PY_EXE (
