@@ -15,6 +15,11 @@ cache.db-wal
 cache.db-shm
 start_api.bat
 server.log
+tunnel.log
+.cf_token
+start_termux.sh
+stop_termux.sh
+restart_termux.sh
 **/.DS_Store
 .history/
 config.bat
