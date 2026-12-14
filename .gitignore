@@ -13,6 +13,8 @@ venv/
 cache.db
 cache.db-wal
 cache.db-shm
+start_api.bat
+server.log
 **/.DS_Store
 .history/
 config.bat
