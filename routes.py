@@ -176,10 +176,11 @@ for _path, _schema, _impl, _paginated in ENDPOINTS:
 @route("/", method="GET")
 @route("/health", method="GET")
 def health():
+    is_probe = bool(request.get_header(worker_pool.ROUTER_HOP_HEADER))
     return json_response({
         "status": "ok",
         "docs": "/docs",
-        "workers": worker_pool.status(),
+        "workers": worker_pool.status(refresh=not is_probe),
         "endpoints": [e[0] for e in ENDPOINTS],
     })
 
