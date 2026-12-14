@@ -62,10 +62,25 @@ Run your main domain on cPanel as a **Master Router + Shared SQLite Cache**, bac
    - `stop_server.bat` — stops the background server on your configured port.
    - `restart_server.bat` — restarts the background server and checks `/health`.
 
-### 2. Connect Worker Nodes in cPanel
+### 2. Add an Android Phone as a Worker Node (Termux — Mobile 4G/5G IP)
+1. Install **Termux** from [F-Droid](https://f-droid.org/en/packages/com.termux/) *(do not use the Google Play Store version)*.
+2. Set Android battery permission: **Settings → Apps → Termux → Battery → Unrestricted**.
+3. Open Termux and run:
+   ```bash
+   pkg update -y && pkg install -y git
+   git clone https://github.com/freelancernishad/amazon-scraper-api.git ~/amazon-scraper-api
+   bash ~/amazon-scraper-api/setup_termux_node.sh
+   ```
+   - Auto-installs Python, `lxml`, `pillow`, `cloudflared`, and dependencies, acquires `termux-wake-lock`, and walks you through connecting your Cloudflare Tunnel token (e.g. `node3.goldenmarkstore.com` → `http://localhost:8765`).
+4. Control scripts generated in `~/amazon-scraper-api/`:
+   - `bash ~/amazon-scraper-api/start_termux.sh` — start API + Cloudflare Tunnel in background
+   - `bash ~/amazon-scraper-api/stop_termux.sh` — stop both cleanly
+   - `bash ~/amazon-scraper-api/restart_termux.sh` — restart both and check `/health`
+
+### 3. Connect Worker Nodes in cPanel
 1. Open **cPanel → Setup Python App → Environment variables → `WORKER_NODES`** and add all your worker node URLs separated by commas (no spaces):
    ```text
-   https://node1.goldenmarkstore.com,https://node2.goldenmarkstore.com
+   https://node1.goldenmarkstore.com,https://node2.goldenmarkstore.com,https://node3.goldenmarkstore.com
    ```
 2. Click **SAVE**.
 3. In **cPanel Terminal**, run once (because cPanel overwrites `passenger_wsgi.py` on SAVE):
@@ -76,7 +91,7 @@ Run your main domain on cPanel as a **Master Router + Shared SQLite Cache**, bac
 5. Verify live worker status at:
    `https://amazon-scraper-api.goldenmarkstore.com/health`
 
-### 3. Updating Code on cPanel
+### 4. Updating Code on cPanel
 ```bash
 cd /home/mustgyyu/amazon-scraper-api && git fetch origin && git reset --hard origin/main
 ```
