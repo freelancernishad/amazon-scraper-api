@@ -25,14 +25,26 @@ import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
+
+from curl_cffi import requests as curl_requests
 
 
 ROUTER_HOP_HEADER = "X-Router-Hop"
 _BLOCK_MARKERS = ("503 dogs", "captcha", "bot-check", "blocked", "checkpoint", "waf")
 # Cloudflare Tunnel / origin-down HTTP codes -> treat node as offline immediately
 _OFFLINE_HTTP_CODES = (521, 522, 523, 524, 530)
+
+_tls = threading.local()
+
+
+def _http_session():
+    """Thread-local persistent HTTP/2 Keep-Alive session for reusing TCP+TLS
+    connections to Cloudflare Tunnel worker nodes."""
+    sess = getattr(_tls, "session", None)
+    if sess is None:
+        sess = curl_requests.Session()
+        _tls.session = sess
+    return sess
 
 
 def _parse_nodes():
@@ -122,20 +134,16 @@ def _mark_blocked(url, reason):
 
 
 def _probe_one(url):
-    """Fast GET <url>/health to check whether the worker PC/tunnel is online."""
+    """Fast GET <url>/health over Keep-Alive session to check if worker PC/tunnel is online."""
     t0 = time.perf_counter()
-    req = urllib.request.Request(
-        f"{url}/health",
-        method="GET",
-        headers={ROUTER_HOP_HEADER: "1", "User-Agent": "AmazonScraper-HealthProbe/1.0"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=HEALTH_TIMEOUT) as resp:
-            ok = resp.status == 200
-            err = None if ok else f"HTTP {resp.status}"
-    except urllib.error.HTTPError as e:
-        ok = False
-        err = f"HTTP {e.code}"
+        resp = _http_session().get(
+            f"{url}/health",
+            headers={ROUTER_HOP_HEADER: "1", "User-Agent": "AmazonScraper-HealthProbe/1.0"},
+            timeout=HEALTH_TIMEOUT,
+        )
+        ok = resp.status_code == 200
+        err = None if ok else f"HTTP {resp.status_code}"
     except Exception as e:
         ok = False
         err = f"{type(e).__name__}: {e}"
@@ -239,34 +247,33 @@ def forward(path, query_string):
         return None
 
     qs = f"?{query_string}" if query_string else ""
+    sess = _http_session()
     for base in candidates:
         url = f"{base}{path}{qs}"
-        req = urllib.request.Request(
-            url,
-            method="GET",
-            headers={
-                ROUTER_HOP_HEADER: "1",
-                "Accept": "application/json",
-                "User-Agent": "AmazonScraper-Router/1.0",
-            },
-        )
         try:
-            with urllib.request.urlopen(req, timeout=READ_TIMEOUT) as resp:
-                status = resp.status
-                body = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as e:
-            status = e.code
-            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
-            if status in (400, 404):
-                _mark_ok(base)
-                return status, body, base
-            if status in _OFFLINE_HTTP_CODES:
-                _mark_offline(base, f"HTTP {status} (offline/tunnel down)")
-            else:
-                _mark_blocked(base, f"HTTP {status}")
-            continue
+            resp = sess.get(
+                url,
+                headers={
+                    ROUTER_HOP_HEADER: "1",
+                    "Accept": "application/json",
+                    "User-Agent": "AmazonScraper-Router/1.0",
+                },
+                timeout=READ_TIMEOUT,
+            )
+            status = resp.status_code
+            body = resp.text or ""
         except Exception as e:
             _mark_offline(base, f"{type(e).__name__}: {e}")
+            continue
+
+        if status in (400, 404):
+            _mark_ok(base)
+            return status, body, base
+        if status in _OFFLINE_HTTP_CODES:
+            _mark_offline(base, f"HTTP {status} (offline/tunnel down)")
+            continue
+        if status >= 500:
+            _mark_blocked(base, f"HTTP {status}")
             continue
 
         if looks_all_blocked(status, body):
