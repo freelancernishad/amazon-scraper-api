@@ -15,7 +15,8 @@ Environment variables (all optional):
     WORKER_FALLBACK_LOCAL   "true" (default) to fall back to local scraping if
                             all workers are offline/blocked; "false" to return 502
     WORKER_READ_TIMEOUT     seconds to wait for worker scrape response (default: 45)
-    WORKER_COOLDOWN_SECONDS seconds to cool down a blocked server/worker (default: 1800 = 30 min)
+    LOCAL_COOLDOWN_SECONDS  seconds to cool down blocked cPanel/local IP (default: 1800 = 30 min)
+    WORKER_COOLDOWN_SECONDS seconds to cool down a blocked worker PC/node (default: 300 = 5 min)
     WORKER_HEALTH_INTERVAL  seconds between background /health probes (default: 30)
     WORKER_HEALTH_TIMEOUT   seconds to wait for each /health probe (default: 3)
 """
@@ -47,7 +48,8 @@ def _parse_nodes():
 NODES = _parse_nodes()
 FALLBACK_LOCAL = os.environ.get("WORKER_FALLBACK_LOCAL", "true").strip().lower() not in ("0", "false", "no", "off")
 READ_TIMEOUT = float(os.environ.get("WORKER_READ_TIMEOUT", "45"))
-COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "1800"))
+LOCAL_COOLDOWN_SECONDS = float(os.environ.get("LOCAL_COOLDOWN_SECONDS", "1800"))
+WORKER_COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "300"))
 HEALTH_INTERVAL = float(os.environ.get("WORKER_HEALTH_INTERVAL", "30"))
 HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "3"))
 
@@ -80,11 +82,11 @@ def mark_local_ok():
 
 
 def mark_local_blocked(reason):
-    """Put this local server (cPanel) into COOLDOWN_SECONDS (default 30 min)
+    """Put this local server (cPanel) into LOCAL_COOLDOWN_SECONDS (default 30 min)
     so subsequent requests go straight to healthy worker nodes without hitting cPanel."""
     global _local_cooldown_until
     with _lock:
-        _local_cooldown_until = time.monotonic() + COOLDOWN_SECONDS
+        _local_cooldown_until = time.monotonic() + LOCAL_COOLDOWN_SECONDS
         _local_stats["fail"] += 1
         _local_stats["last_error"] = str(reason)[:200]
 
@@ -113,7 +115,7 @@ def _mark_offline(url, reason):
 def _mark_blocked(url, reason):
     with _lock:
         _online[url] = True
-        _cooldown_until[url] = time.monotonic() + COOLDOWN_SECONDS
+        _cooldown_until[url] = time.monotonic() + WORKER_COOLDOWN_SECONDS
         st = _node_stats(url)
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
@@ -317,7 +319,8 @@ def status(refresh=True):
         return {
             "enabled": bool(NODES),
             "strategy": "local-first-then-workers",
-            "cooldown_seconds": int(COOLDOWN_SECONDS),
+            "local_cooldown_seconds": int(LOCAL_COOLDOWN_SECONDS),
+            "worker_cooldown_seconds": int(WORKER_COOLDOWN_SECONDS),
             "local": local_info,
             "online_count": sum(1 for n in out if n["online"]),
             "total_count": len(out),
