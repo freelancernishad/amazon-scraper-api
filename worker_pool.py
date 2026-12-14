@@ -15,7 +15,7 @@ Environment variables (all optional):
     WORKER_FALLBACK_LOCAL   "true" (default) to fall back to local scraping if
                             all workers are offline/blocked; "false" to return 502
     WORKER_READ_TIMEOUT     seconds to wait for worker scrape response (default: 45)
-    WORKER_COOLDOWN_SECONDS seconds to cool down an Amazon-blocked worker (default: 120)
+    WORKER_COOLDOWN_SECONDS seconds to cool down a blocked server/worker (default: 1800 = 30 min)
     WORKER_HEALTH_INTERVAL  seconds between background /health probes (default: 30)
     WORKER_HEALTH_TIMEOUT   seconds to wait for each /health probe (default: 3)
 """
@@ -47,7 +47,7 @@ def _parse_nodes():
 NODES = _parse_nodes()
 FALLBACK_LOCAL = os.environ.get("WORKER_FALLBACK_LOCAL", "true").strip().lower() not in ("0", "false", "no", "off")
 READ_TIMEOUT = float(os.environ.get("WORKER_READ_TIMEOUT", "45"))
-COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "120"))
+COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "1800"))
 HEALTH_INTERVAL = float(os.environ.get("WORKER_HEALTH_INTERVAL", "30"))
 HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "3"))
 
@@ -59,10 +59,34 @@ _online = {}           # node_url -> bool (None/missing = not yet probed)
 _last_probe = 0.0      # monotonic timestamp of last full probe_all()
 _probe_started = False
 _stats = {}            # node_url -> {"ok": int, "fail": int, "last_error": str|None, "latency_ms": int|None}
+_local_cooldown_until = 0.0
+_local_stats = {"ok": 0, "fail": 0, "last_error": None}
 
 
 def enabled():
     return bool(NODES)
+
+
+def local_is_healthy():
+    """True when this local server (cPanel) is NOT in 30-min block cooldown."""
+    with _lock:
+        return time.monotonic() >= _local_cooldown_until
+
+
+def mark_local_ok():
+    with _lock:
+        _local_stats["ok"] += 1
+        _local_stats["last_error"] = None
+
+
+def mark_local_blocked(reason):
+    """Put this local server (cPanel) into COOLDOWN_SECONDS (default 30 min)
+    so subsequent requests go straight to healthy worker nodes without hitting cPanel."""
+    global _local_cooldown_until
+    with _lock:
+        _local_cooldown_until = time.monotonic() + COOLDOWN_SECONDS
+        _local_stats["fail"] += 1
+        _local_stats["last_error"] = str(reason)[:200]
 
 
 def _node_stats(url):
@@ -180,17 +204,13 @@ def _ordered_candidates():
         _rr_index += 1
         rotated = NODES[start:] + NODES[:start]
         online_nodes = [u for u in rotated if _online.get(u, True) is True]
-        healthy = [u for u in online_nodes if _cooldown_until.get(u, 0.0) <= now]
-        cooling = sorted(
-            [u for u in online_nodes if _cooldown_until.get(u, 0.0) > now],
-            key=lambda u: _cooldown_until[u],
-        )
-        return healthy + cooling
+        # Skip both offline nodes AND nodes currently in 30-min block cooldown
+        return [u for u in online_nodes if _cooldown_until.get(u, 0.0) <= now]
 
 
-def _looks_all_blocked(status, body_text):
+def looks_all_blocked(status, body_text):
     """Detect HTTP 200 bulk/price-stock responses where every item failed with an
-    Amazon block (e.g. 503 dogs page), so we can failover to another worker."""
+    Amazon block (e.g. 503 dogs page), so we can trigger cooldown & failover."""
     if status != 200 or not body_text:
         return False
     try:
@@ -247,7 +267,7 @@ def forward(path, query_string):
             _mark_offline(base, f"{type(e).__name__}: {e}")
             continue
 
-        if _looks_all_blocked(status, body):
+        if looks_all_blocked(status, body):
             _mark_blocked(base, "Amazon block in bulk response")
             continue
 
@@ -286,9 +306,19 @@ def status(refresh=True):
                 "fail": st["fail"],
                 "last_error": st["last_error"],
             })
+        local_cd = max(0.0, _local_cooldown_until - now)
+        local_info = {
+            "state": "cooldown" if local_cd > 0 else "healthy",
+            "cooldown_remaining_s": round(local_cd, 1),
+            "ok": _local_stats["ok"],
+            "fail": _local_stats["fail"],
+            "last_error": _local_stats["last_error"],
+        }
         return {
             "enabled": bool(NODES),
-            "fallback_local": FALLBACK_LOCAL,
+            "strategy": "local-first-then-workers",
+            "cooldown_seconds": int(COOLDOWN_SECONDS),
+            "local": local_info,
             "online_count": sum(1 for n in out if n["online"]),
             "total_count": len(out),
             "nodes": out,
