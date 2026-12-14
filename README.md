@@ -41,7 +41,48 @@ curl "http://localhost:8000/products/details?product=B07QSFHT27"
 }
 ```
 
-All 22 endpoints are now live at `http://localhost:8000`.
+All 24 endpoints + interactive playground are now live at `http://localhost:8000/docs`.
+
+---
+
+## 🌐 Multi-Node Setup (cPanel Master + Windows Worker PCs)
+
+Run your main domain on cPanel as a **Master Router + Shared SQLite Cache**, backed by one or more Windows PCs/laptops via **Cloudflare Tunnel** (Residential IPs with round-robin load balancing & auto-failover).
+
+### 1. Add a New Windows PC / Laptop as a Worker Node
+1. Clone this repository on the new Windows PC:
+   ```powershell
+   git clone https://github.com/freelancernishad/amazon-scraper-api.git C:\amazon-scraper-api
+   ```
+2. Right-click `C:\amazon-scraper-api\setup_worker_node.bat` → **Run as administrator**.
+   - Auto-installs Python 3.12 (if missing), `.venv`, and `requirements.txt`.
+   - Sets up background auto-start on your chosen unique port (default `8765`).
+   - Auto-installs `cloudflared` and walks you through creating a Cloudflare Tunnel & Public Hostname (e.g. `node2.goldenmarkstore.com` → `http://localhost:8765`).
+3. Background control scripts included:
+   - `stop_server.bat` — stops the background server on your configured port.
+   - `restart_server.bat` — restarts the background server and checks `/health`.
+
+### 2. Connect Worker Nodes in cPanel
+1. Open **cPanel → Setup Python App → Environment variables → `WORKER_NODES`** and add all your worker node URLs separated by commas (no spaces):
+   ```text
+   https://node1.goldenmarkstore.com,https://node2.goldenmarkstore.com
+   ```
+2. Click **SAVE**.
+3. In **cPanel Terminal**, run once (because cPanel overwrites `passenger_wsgi.py` on SAVE):
+   ```bash
+   cd /home/mustgyyu/amazon-scraper-api && git checkout -- passenger_wsgi.py
+   ```
+4. Back in **Setup Python App**, click **RESTART**.
+5. Verify live worker status at:
+   `https://amazon-scraper-api.goldenmarkstore.com/health`
+
+### 3. Updating Code on cPanel
+```bash
+cd /home/mustgyyu/amazon-scraper-api && git fetch origin && git reset --hard origin/main
+```
+Then click **RESTART** in **Setup Python App**.
+
+---
 
 ## ✨ What Can I Get?
 
