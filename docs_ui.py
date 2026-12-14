@@ -847,12 +847,15 @@ async function sendRequest() {
     const kb = (new Blob([raw]).size / 1024).toFixed(1);
     const okClass = resp.ok ? "status-ok" : "status-err";
     const xCache = resp.headers.get("X-Cache");
+    const xServedBy = resp.headers.get("X-Served-By");
     const cacheBadge = xCache === "HIT"
       ? `<span class="status-pill status-ok">CACHE HIT</span>`
       : (xCache === "MISS" ? `<span class="pill paged">LIVE</span>` : "");
+    const nodeBadge = xServedBy ? `<span class="pill">${escHtml(xServedBy)}</span>` : "";
     statusBar.innerHTML = `
       <span class="status-pill ${okClass}">${resp.status} ${escHtml(resp.statusText || "")}</span>
       ${cacheBadge}
+      ${nodeBadge}
       <span style="color: var(--muted)">${elapsed} ms</span>
       <span style="color: var(--muted)">${kb} KB</span>`;
     outEl.style.color = "";

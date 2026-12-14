@@ -15,6 +15,7 @@ from bottle import request, response, route
 import cache
 from cache import DontCache
 import docs_ui
+import worker_pool
 from amazon import image_search, influencers, products, rankings, schemas, search, sellers
 from schema_fields import load_query
 from scraper_errors import BadRequest, Blocked, NotFound, UpstreamError
@@ -78,7 +79,25 @@ def handle(schema, impl, paginated):
             response.status = 200
             response.content_type = "application/json"
             response.set_header("X-Cache", "HIT")
+            response.set_header("X-Served-By", "cache")
             return cached_body
+
+    # Multi-node routing: forward to configured WORKER_NODES (round-robin + auto-failover)
+    is_router_hop = bool(request.get_header(worker_pool.ROUTER_HOP_HEADER))
+    if worker_pool.enabled() and not is_router_hop:
+        forwarded = worker_pool.forward(request.path, request.query_string)
+        if forwarded is not None:
+            f_status, f_body, served_by = forwarded
+            response.status = f_status
+            response.content_type = "application/json"
+            response.set_header("X-Cache", "MISS")
+            response.set_header("X-Served-By", served_by)
+            if f_status == 200 and ttl > 0:
+                cache.set(cache_key, f_body, ttl)
+            return f_body
+        if not worker_pool.FALLBACK_LOCAL:
+            response.set_header("X-Served-By", "none")
+            return json_response({"error": "all worker nodes are offline or blocked; retry later"}, 502)
 
     try:
         cache.set_bypass(bypass_cache)
@@ -106,6 +125,7 @@ def handle(schema, impl, paginated):
         result = paginate(result, request.path, raw)
     body = json_response(result)
     response.set_header("X-Cache", "MISS")
+    response.set_header("X-Served-By", "local")
     if store_in_cache and ttl > 0:
         cache.set(cache_key, body, ttl)
     return body
@@ -156,7 +176,12 @@ for _path, _schema, _impl, _paginated in ENDPOINTS:
 @route("/", method="GET")
 @route("/health", method="GET")
 def health():
-    return json_response({"status": "ok", "docs": "/docs", "endpoints": [e[0] for e in ENDPOINTS]})
+    return json_response({
+        "status": "ok",
+        "docs": "/docs",
+        "workers": worker_pool.status(),
+        "endpoints": [e[0] for e in ENDPOINTS],
+    })
 
 
 @route("/docs", method="GET")
