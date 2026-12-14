@@ -19,8 +19,9 @@ read -r -p "Enter Cloudflare subdomain name (e.g. node3, phone1) [default: node3
 NODE_SUB="${NODE_SUB:-node3}"
 
 echo ""
-echo "[1/5] Installing Termux system packages (Python, lxml, pillow, cloudflared)..."
+echo "[1/5] Upgrading Termux base packages & installing Python, lxml, pillow, cloudflared..."
 pkg update -y
+pkg upgrade -y -o Dpkg::Options::="--force-confold"
 pkg install -y python git cloudflared python-lxml python-pillow curl clang libffi openssl rust binutils
 
 echo ""

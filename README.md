@@ -67,7 +67,7 @@ Run your main domain on cPanel as a **Master Router + Shared SQLite Cache**, bac
 2. Set Android battery permission: **Settings → Apps → Termux → Battery → Unrestricted**.
 3. Open Termux and run:
    ```bash
-   pkg update -y && pkg install -y git
+   pkg update -y && pkg upgrade -y -o Dpkg::Options::="--force-confold" && pkg install -y git
    git clone https://github.com/freelancernishad/amazon-scraper-api.git ~/amazon-scraper-api
    bash ~/amazon-scraper-api/setup_termux_node.sh
    ```
