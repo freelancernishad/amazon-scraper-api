@@ -1084,6 +1084,12 @@ def product_page(html_text, site):
     breadcrumbs = [{"name": text(a), "link": absolute(site, attr(a, "href")), "node_id": node_in(attr(a, "href"))}
                    for a in doc.select("#wayfinding-breadcrumbs_feature_div li a") if text(a)]
     videos = _videos(html_text)
+    aplus_raw = first_text(doc, "#aplus_feature_div, #aplus")
+    if aplus_raw:
+        aplus_raw = re.sub(r"\bVisit the [^.|\n]{1,60} Store\b", " ", aplus_raw, flags=re.I)
+        aplus_raw = re.sub(r"\b(?:Previous page|Next page)\b", " ", aplus_raw, flags=re.I)
+        aplus_raw = clean(aplus_raw)
+    aplus_clean = aplus_raw if aplus_raw and len(aplus_raw) > 60 else None
     return {
         "asin": asin,
         "title": first_text(doc, "#productTitle") or first_text(doc, "#title"),
@@ -1108,7 +1114,7 @@ def product_page(html_text, site):
         "bullets": bullets,
         "overview": overview or None,
         "description": first_text(doc, "#productDescription") or first_text(doc, "#bookDescription_feature_div"),
-        "aplus_description": (lambda t: t if t and len(t) > 60 else None)(first_text(doc, "#aplus_feature_div, #aplus")),
+        "aplus_description": aplus_clean,
         "details": details or None,
         "identifiers": identifiers or None,
         "images": _images(html_text),

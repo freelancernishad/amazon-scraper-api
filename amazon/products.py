@@ -179,6 +179,57 @@ def _summary_cache_key(asin, country, language, postal_code):
     })
 
 
+def _extract_physical_specs(data):
+    """Extract physical `weight` and `dimensions` from parsed `details` / `overview`."""
+    det = data.get("details") or {}
+    ov = data.get("overview") or {}
+    weight = None
+    for k in ("item_weight", "net_weight", "shipping_weight", "package_weight", "weight"):
+        v = det.get(k) or ov.get(k)
+        if v:
+            weight = v
+            break
+    dimensions = None
+    for k in ("product_dimensions", "item_dimensions_lxwxh", "item_dimensions", "package_dimensions", "dimensions"):
+        v = det.get(k) or ov.get(k)
+        if v:
+            dimensions = v
+            break
+    return weight, dimensions
+
+
+def _variant_payload(v_data, has_buybox_price):
+    """Build rich per-variant payload (description, bullets, separate aplus_description,
+    price, list_price, has_buybox, available, gallery images, rating, review_count,
+    weight, dimensions, and Amazon's actual variant title)."""
+    v_imgs = [img["link"] for img in (v_data.get("images") or []) if isinstance(img, dict) and img.get("link")]
+    v_avail = v_data.get("availability") or {}
+    v_price = v_data.get("price") or {}
+    v_rating = v_data.get("rating") or {}
+    v_bullets = v_data.get("bullets") or []
+    v_desc = v_data.get("description") or ("\n".join(v_bullets) if v_bullets else None)
+    weight, dimensions = _extract_physical_specs(v_data)
+    return {
+        "title": v_data.get("title"),
+        "description": v_desc,
+        "bullets": v_bullets,
+        "aplus_description": v_data.get("aplus_description"),
+        "price": v_data.get("price"),
+        "list_price": v_price.get("list_price"),
+        "has_buybox": bool(v_data.get("buybox") and has_buybox_price),
+        "available": bool(v_avail.get("is_in_stock")),
+        "is_in_stock": v_avail.get("is_in_stock"),
+        "availability": v_data.get("availability"),
+        "image": v_imgs[0] if v_imgs else None,
+        "images": v_imgs,
+        "rating": v_rating.get("average"),
+        "review_count": v_rating.get("count"),
+        "weight": weight,
+        "dimensions": dimensions,
+        "price_fetched": True,
+    }
+
+
 def _single_details(asin, site, locale, country, language, postal_code):
     single_key = cache.make_key("/products/details", {
         "product": asin,
@@ -195,7 +246,12 @@ def _single_details(asin, site, locale, country, language, postal_code):
     html, data = _product_data(asin, site, locale, postal_code, want_reviews=False, attempts=1)
     data["asin"] = data.get("asin") or asin
     data["link"] = P.product_link(site, data["asin"])
+    has_bb_price = (data.get("price") or {}).get("amount") is not None
     out = fill_from_offers(data, html, _first_offers(data["asin"], country, language, postal_code))
+    out["has_buybox"] = bool(out.get("buybox") and has_bb_price)
+    weight, dimensions = _extract_physical_specs(out)
+    out["weight"] = weight
+    out["dimensions"] = dimensions
     cache.set(single_key, json.dumps(out, ensure_ascii=False), cache.ttl_for("/products/details"))
     cache.set(
         _summary_cache_key(out["asin"], site["country"], language, postal_code),
@@ -314,12 +370,16 @@ def full_details(product, country=None, language=None, postal_code=None,
     data["offers"] = offers_rows
     data["offers_count"] = offers_total if offers_total is not None else len(offers_rows)
 
-    # Enrich variations with per-variant price, stock & image
+    weight, dimensions = _extract_physical_specs(data)
+    data["has_buybox"] = bool(data.get("buybox") and has_buybox_price)
+    data["weight"] = weight
+    data["dimensions"] = dimensions
+
+    # Enrich variations with per-variant title, description/bullets, separate aplus_description,
+    # price, list_price, has_buybox, available, gallery images, rating/review_count, weight & dimensions.
     variations_block = data.get("variations")
     if include_variation_prices and variations_block and variations_block.get("products"):
         v_products = variations_block["products"]
-        main_images = data.get("images") or []
-        main_img = main_images[0]["link"] if main_images else None
 
         other_asins = [
             v["asin"] for v in v_products
@@ -327,54 +387,64 @@ def full_details(product, country=None, language=None, postal_code=None,
         ][:max(0, (max_variations or 10) - 1)]
 
         def _fetch_variant(v_asin):
-            v_html, v_data = _product_data(v_asin, site, locale, postal_code)
-            v_data["asin"] = v_data.get("asin") or v_asin
-            v_data = fill_from_offers(v_data, v_html, _first_offers(v_data["asin"], country, language, postal_code))
-            v_imgs = v_data.get("images") or []
-            v_avail = v_data.get("availability") or {}
-            return {
-                "title": v_data.get("title"),
-                "price": v_data.get("price"),
-                "availability": v_data.get("availability"),
-                "is_in_stock": v_avail.get("is_in_stock"),
-                "image": v_imgs[0]["link"] if v_imgs else None,
-                "price_fetched": True,
-            }
+            v_data = _single_details(v_asin, site, locale, country, language, postal_code)
+            has_v_bb = bool(v_data.get("has_buybox")) if "has_buybox" in v_data else bool(
+                v_data.get("buybox") and (v_data.get("price") or {}).get("amount") is not None
+            )
+            return _variant_payload(v_data, has_v_bb)
 
         fetched_map = {}
         if other_asins:
-            v_results = fan_out(_fetch_variant, other_asins, workers=5)
+            v_results = fan_out(_fetch_variant, other_asins, workers=min(10, len(other_asins)))
             for v_asin, res in zip(other_asins, v_results):
                 if isinstance(res, Exception):
                     fetched_map[v_asin] = {
+                        "title": None,
+                        "description": None,
+                        "bullets": [],
+                        "aplus_description": None,
                         "price": None,
-                        "availability": None,
+                        "list_price": None,
+                        "has_buybox": False,
+                        "available": False,
                         "is_in_stock": None,
+                        "availability": None,
                         "image": None,
+                        "images": [],
+                        "rating": None,
+                        "review_count": None,
+                        "weight": None,
+                        "dimensions": None,
                         "price_fetched": False,
                         "error": str(res) or type(res).__name__,
                     }
                 else:
                     fetched_map[v_asin] = res
 
+        current_payload = _variant_payload(data, has_buybox_price)
         for v in v_products:
             v_asin = v.get("asin")
             if v_asin == asin:
-                v.update({
-                    "title": data.get("title"),
-                    "price": data.get("price"),
-                    "availability": data.get("availability"),
-                    "is_in_stock": avail.get("is_in_stock"),
-                    "image": main_img,
-                    "price_fetched": True,
-                })
+                v.update(current_payload)
             elif v_asin in fetched_map:
                 v.update(fetched_map[v_asin])
             else:
+                v.setdefault("title", None)
+                v.setdefault("description", None)
+                v.setdefault("bullets", [])
+                v.setdefault("aplus_description", None)
                 v.setdefault("price", None)
-                v.setdefault("availability", None)
+                v.setdefault("list_price", None)
+                v.setdefault("has_buybox", False)
+                v.setdefault("available", False)
                 v.setdefault("is_in_stock", None)
+                v.setdefault("availability", None)
                 v.setdefault("image", None)
+                v.setdefault("images", [])
+                v.setdefault("rating", None)
+                v.setdefault("review_count", None)
+                v.setdefault("weight", None)
+                v.setdefault("dimensions", None)
                 v["price_fetched"] = False
 
         variations_block["prices_fetched_count"] = sum(1 for v in v_products if v.get("price_fetched"))
