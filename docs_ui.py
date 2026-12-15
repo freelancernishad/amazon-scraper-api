@@ -663,9 +663,20 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .section-label:first-child { margin-top: 0; }
 
   .status-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
-  .status-pill { font-family: var(--mono); font-weight: 700; padding: 2px 8px; border-radius: 4px; }
+  .status-pill { font-family: var(--mono); font-weight: 700; padding: 2px 8px; border-radius: 4px; font-size: 11px; }
   .status-ok { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+  .status-warn { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
   .status-err { background: rgba(248, 113, 113, 0.16); color: var(--red); }
+
+  .cluster-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 20px; overflow: hidden; }
+  .node-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; padding: 14px 16px; }
+  .node-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .node-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .node-name { font-family: var(--mono); font-size: 12px; font-weight: 700; word-break: break-all; }
+  .node-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .node-err { font-family: var(--mono); font-size: 11px; color: var(--red); background: rgba(248, 113, 113, 0.08); padding: 5px 7px; border-radius: 5px; word-break: break-word; }
+  .node-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+  .node-test-out { font-family: var(--mono); font-size: 11px; word-break: break-word; }
 
   .response-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; max-height: 62vh; overflow: auto; margin: 0; white-space: pre; }
   .tab-bar { display: inline-flex; gap: 6px; }
@@ -691,8 +702,9 @@ DOCS_HTML = r"""<!DOCTYPE html>
     <nav id="nav" class="nav"></nav>
   </aside>
 
-  <main class="main" id="main">
-    <p style="color: var(--muted)">Loading API specification…</p>
+  <main class="main">
+    <div id="cluster-panel"></div>
+    <div id="main"><p style="color: var(--muted)">Loading API specification…</p></div>
   </main>
 </div>
 
@@ -1007,7 +1019,121 @@ function selectEndpoint(ep) {
   setResponseTab("example");
 }
 
+function stateBadge(state, cd) {
+  if (state === "healthy") return `<span class="status-pill status-ok">HEALTHY</span>`;
+  if (state === "cooldown") return `<span class="status-pill status-warn">COOLDOWN (${Math.ceil(cd || 0)}s)</span>`;
+  return `<span class="status-pill status-err">OFFLINE</span>`;
+}
+
+async function testNodeTarget(target, btn, outEl) {
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  outEl.style.color = "var(--muted)";
+  outEl.textContent = "Checking Amazon live…";
+  try {
+    const resp = await fetch(`/health/test-node?target=${encodeURIComponent(target)}&product=B07QSFHT27`);
+    const data = await resp.json();
+    if (data.ok) {
+      outEl.style.color = "var(--green)";
+      const priceTxt = data.price !== null && data.price !== undefined ? `$${data.price}` : "N/A";
+      outEl.textContent = `OK · ${priceTxt} · ${data.stock || "OK"} · ${data.latency_ms} ms`;
+    } else {
+      outEl.style.color = "var(--red)";
+      outEl.textContent = `ERR (${data.latency_ms || 0} ms): ${data.error || "Failed"}`;
+    }
+  } catch (err) {
+    outEl.style.color = "var(--red)";
+    outEl.textContent = `ERR: ${err}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test Amazon";
+  }
+}
+
+async function loadClusterStatus() {
+  const panel = document.getElementById("cluster-panel");
+  if (!panel) return;
+  panel.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Server &amp; Worker Nodes Status</h2><span style="color: var(--muted); font-size: 12px;">Checking live health…</span></div></div>`;
+  try {
+    const resp = await fetch("/health");
+    const h = await resp.json();
+    const w = h.workers || {};
+    const local = w.local || { state: "healthy", cooldown_remaining_s: 0, ok: 0, fail: 0, last_error: null, proxy_configured: false };
+    const nodes = w.nodes || [];
+
+    const cards = [];
+    // cPanel / Local server card
+    cards.push({
+      target: "local",
+      label: "cPanel / Main Server (local)",
+      state: local.state || "healthy",
+      cd: local.cooldown_remaining_s || 0,
+      meta: [
+        local.proxy_configured ? "Proxy: ON" : "Direct IP",
+        `OK: ${local.ok || 0}`,
+        `Fail: ${local.fail || 0}`,
+      ],
+      err: local.last_error,
+    });
+
+    for (const n of nodes) {
+      cards.push({
+        target: n.url,
+        label: n.url.replace(/^https?:\/\//, ""),
+        state: n.state || "offline",
+        cd: n.cooldown_remaining_s || 0,
+        meta: [
+          n.latency_ms !== null && n.latency_ms !== undefined ? `Ping: ${n.latency_ms}ms` : "No ping",
+          `OK: ${n.ok || 0}`,
+          `Fail: ${n.fail || 0}`,
+        ],
+        err: n.last_error,
+      });
+    }
+
+    const summaryTxt = w.enabled
+      ? `${w.online_count || 0}/${w.total_count || 0} workers online · cPanel-first (${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / ${Math.round((w.worker_cooldown_seconds || 300) / 60)}m cooldown)`
+      : `Single-server mode (no WORKER_NODES configured)`;
+
+    panel.innerHTML = `
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Server &amp; Worker Nodes Status <span style="font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px;">${escHtml(summaryTxt)}</span></h2>
+          <button type="button" id="refresh-cluster-btn">Refresh Status</button>
+        </div>
+        <div class="node-grid">
+          ${cards.map((c, idx) => `
+            <div class="node-box">
+              <div class="node-top">
+                <span class="node-name">${escHtml(c.label)}</span>
+                ${stateBadge(c.state, c.cd)}
+              </div>
+              <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
+              ${c.err ? `<div class="node-err">${escHtml(c.err)}</div>` : ""}
+              <div class="node-actions">
+                <button type="button" class="test-node-btn" data-idx="${idx}">Test Amazon</button>
+                <span id="node-test-out-${idx}" class="node-test-out"></span>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    `;
+
+    document.getElementById("refresh-cluster-btn").onclick = loadClusterStatus;
+    panel.querySelectorAll(".test-node-btn").forEach((btn) => {
+      const idx = Number(btn.getAttribute("data-idx"));
+      const card = cards[idx];
+      const outEl = document.getElementById(`node-test-out-${idx}`);
+      btn.onclick = () => testNodeTarget(card.target, btn, outEl);
+    });
+  } catch (err) {
+    panel.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Server &amp; Worker Nodes Status</h2><span class="status-pill status-err">Failed to load /health</span></div></div>`;
+  }
+}
+
 async function init() {
+  loadClusterStatus();
   const resp = await fetch("/docs/spec.json");
   SPEC = await resp.json();
   document.getElementById("ep-count").textContent =

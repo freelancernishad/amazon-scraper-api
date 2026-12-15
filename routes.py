@@ -209,6 +209,75 @@ def health():
     })
 
 
+@route("/health/test-node", method="GET")
+def test_node():
+    """Live diagnostic: test Amazon price-stock directly on `local` (cPanel) or a configured worker node."""
+    import time
+    raw = query_dict()
+    target = (raw.get("target") or "local").strip().rstrip("/")
+    asin = (raw.get("product") or "B07QSFHT27").strip().upper()
+    t0 = time.perf_counter()
+
+    if target == "local":
+        try:
+            cache.set_bypass(True)
+            res = products.price_stock([asin], country="US")
+        except Exception as e:
+            return json_response({
+                "target": "local",
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+                "error": f"{type(e).__name__}: {e}",
+            })
+        finally:
+            cache.set_bypass(False)
+        ms = round((time.perf_counter() - t0) * 1000)
+        item = (res.get("products") or [{}])[0]
+        err = item.get("error")
+        return json_response({
+            "target": "local",
+            "ok": not bool(err),
+            "latency_ms": ms,
+            "asin": asin,
+            "price": (item.get("price") or {}).get("amount"),
+            "stock": item.get("stock_status"),
+            "error": err,
+        })
+
+    if target not in worker_pool.NODES:
+        return json_response({"target": target, "ok": False, "error": "Unknown node URL (not in WORKER_NODES)"}, 400)
+
+    try:
+        resp = worker_pool._http_session().get(
+            f"{target}/products/price-stock?products={asin}&country=US&fresh=true",
+            headers={worker_pool.ROUTER_HOP_HEADER: "1", "Accept": "application/json"},
+            timeout=25,
+        )
+        ms = round((time.perf_counter() - t0) * 1000)
+        if resp.status_code != 200:
+            return json_response({"target": target, "ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"HTTP {resp.status_code}"})
+        data = json.loads(resp.text or "{}")
+        item = (data.get("products") or [{}])[0]
+        err = item.get("error")
+        return json_response({
+            "target": target,
+            "ok": not bool(err),
+            "status": 200,
+            "latency_ms": ms,
+            "asin": asin,
+            "price": (item.get("price") or {}).get("amount"),
+            "stock": item.get("stock_status"),
+            "error": err,
+        })
+    except Exception as e:
+        return json_response({
+            "target": target,
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - t0) * 1000),
+            "error": f"{type(e).__name__}: {e}",
+        })
+
+
 @route("/docs", method="GET")
 @route("/docs/", method="GET")
 def docs_page():

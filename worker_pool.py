@@ -26,6 +26,7 @@ import os
 import threading
 import time
 
+import config
 from curl_cffi import requests as curl_requests
 
 
@@ -319,6 +320,7 @@ def status(refresh=True):
         local_info = {
             "state": "cooldown" if local_cd > 0 else "healthy",
             "cooldown_remaining_s": round(local_cd, 1),
+            "proxy_configured": bool(config.AMAZON_PROXY),
             "ok": _local_stats["ok"],
             "fail": _local_stats["fail"],
             "last_error": _local_stats["last_error"],
