@@ -16,6 +16,7 @@ here if you need to.
 """
 import os
 import threading
+import time
 
 PORT = int(os.environ.get("PORT", "8000"))
 
@@ -24,26 +25,102 @@ MAX_RETRIES = 3
 RETRY_BACKOFF = 2          # seconds, multiplied by the attempt number
 
 # Supports a single proxy URL OR multiple comma-separated proxy URLs
-# (rotates round-robin on every new session and every block retry).
+# (rotates round-robin across healthy proxies only; skips offline/cooldown proxies).
 _RAW_PROXY = os.environ.get("AMAZON_PROXY") or ""
 AMAZON_PROXIES = [p.strip().rstrip("/") for p in _RAW_PROXY.split(",") if p.strip()]
 AMAZON_PROXY = AMAZON_PROXIES[0] if AMAZON_PROXIES else None
+PROXY_COOLDOWN_SECONDS = float(os.environ.get("PROXY_COOLDOWN_SECONDS", "1800"))
 
 _proxy_lock = threading.Lock()
 _proxy_idx = 0
+_proxy_info = {}  # url -> {state, cooldown_until, latency_ms, ok, fail, last_error}
+
+
+def _pinfo(url):
+    return _proxy_info.setdefault(
+        url,
+        {"state": "untested", "cooldown_until": 0.0, "latency_ms": None, "ok": 0, "fail": 0, "last_error": None},
+    )
+
+
+def mark_proxy_ok(url, latency_ms=None):
+    if not url:
+        return
+    with _proxy_lock:
+        st = _pinfo(url)
+        st["state"] = "healthy"
+        st["cooldown_until"] = 0.0
+        st["ok"] += 1
+        st["last_error"] = None
+        if latency_ms is not None:
+            st["latency_ms"] = round(latency_ms)
+
+
+def mark_proxy_offline(url, reason):
+    if not url:
+        return
+    with _proxy_lock:
+        st = _pinfo(url)
+        st["state"] = "offline"
+        st["cooldown_until"] = time.monotonic() + PROXY_COOLDOWN_SECONDS
+        st["latency_ms"] = None
+        st["fail"] += 1
+        st["last_error"] = str(reason)[:200]
+
+
+def mark_proxy_blocked(url, reason):
+    if not url:
+        return
+    with _proxy_lock:
+        st = _pinfo(url)
+        st["state"] = "cooldown"
+        st["cooldown_until"] = time.monotonic() + PROXY_COOLDOWN_SECONDS
+        st["fail"] += 1
+        st["last_error"] = str(reason)[:200]
 
 
 def next_amazon_proxy():
-    """Return the next proxy URL in round-robin order (None when no proxy is set)."""
+    """Return the next healthy proxy URL in round-robin order (skips offline/cooldown proxies)."""
     global _proxy_idx
     if not AMAZON_PROXIES:
         return None
     if len(AMAZON_PROXIES) == 1:
         return AMAZON_PROXIES[0]
+    now = time.monotonic()
     with _proxy_lock:
-        proxy = AMAZON_PROXIES[_proxy_idx % len(AMAZON_PROXIES)]
+        healthy = [u for u in AMAZON_PROXIES if _pinfo(u)["cooldown_until"] <= now]
+        pool = healthy if healthy else AMAZON_PROXIES
+        proxy = pool[_proxy_idx % len(pool)]
         _proxy_idx += 1
         return proxy
+
+
+def proxy_statuses():
+    """Return masked per-proxy health/cooldown status list for /health & /docs."""
+    now = time.monotonic()
+    out = []
+    with _proxy_lock:
+        for i, url in enumerate(AMAZON_PROXIES):
+            st = _pinfo(url)
+            cd = max(0.0, st["cooldown_until"] - now)
+            state = st["state"]
+            if cd <= 0 and state in ("cooldown", "offline"):
+                state = "untested"
+            host = url.split("://", 1)[-1]
+            if "@" in host:
+                host = host.split("@", 1)[1]
+            host = host.split("/", 1)[0]
+            out.append({
+                "id": f"proxy:{i}",
+                "label": f"Proxy #{i + 1} ({host})",
+                "state": state,
+                "cooldown_remaining_s": round(cd, 1),
+                "latency_ms": st["latency_ms"],
+                "ok": st["ok"],
+                "fail": st["fail"],
+                "last_error": st["last_error"],
+            })
+    return out
 
 
 # With a proxy set, every session goes through it (the package asks for a

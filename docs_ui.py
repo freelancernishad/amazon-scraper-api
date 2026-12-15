@@ -1088,6 +1088,7 @@ function fmtDuration(sec) {
 function stateBadge(state, cd) {
   if (state === "healthy") return `<span class="status-pill status-ok">HEALTHY</span>`;
   if (state === "cooldown") return `<span class="status-pill status-warn">COOLDOWN (${fmtDuration(cd)})</span>`;
+  if (state === "untested") return `<span class="pill">UNTESTED</span>`;
   return `<span class="status-pill status-err">OFFLINE</span>`;
 }
 
@@ -1318,11 +1319,14 @@ async function openServersView(silent = false) {
         target: p.id,
         btnLabel: "Test Proxy",
         label: p.label,
-        state: "healthy",
+        state: p.state || "untested",
         rank: null,
-        cd: 0,
-        meta: ["cPanel Egress Proxy"],
-        err: null,
+        cd: p.cooldown_remaining_s || 0,
+        meta: [
+          p.latency_ms ? `Amazon: ${p.latency_ms}ms` : "cPanel Egress Proxy",
+          `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
+        ],
+        err: p.last_error,
       })),
     ];
 

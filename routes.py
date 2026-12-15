@@ -373,6 +373,12 @@ def test_node():
         except Exception:
             return json_response({"target": target, "ok": False, "error": "Invalid proxy index"}, 400)
         res = _probe_amazon_egress(asin, proxy_url=proxy_url)
+        if res.get("ok"):
+            config.mark_proxy_ok(proxy_url, res.get("latency_ms"))
+        elif "Amazon blocked" in str(res.get("error") or ""):
+            config.mark_proxy_blocked(proxy_url, res.get("error"))
+        else:
+            config.mark_proxy_offline(proxy_url, res.get("error") or "Connection failed")
         return json_response({"target": target, **res})
 
     if target not in worker_pool.NODES:

@@ -269,19 +269,73 @@ def _probe_worker_amazon(url, asin=None):
     return {"target": url, "ok": True, "state": "healthy", "latency_ms": ms, "error": None}
 
 
+def probe_proxy_amazon(idx, asin=None):
+    """Test a specific configured proxy index against Amazon and update its real status."""
+    from amazon import fetch as amz_fetch, sites
+
+    if idx < 0 or idx >= len(config.AMAZON_PROXIES):
+        return {"target": f"proxy:{idx}", "ok": False, "error": "Invalid proxy index"}
+    proxy_url = config.AMAZON_PROXIES[idx]
+    asin = (asin or AMAZON_CHECK_ASIN).upper()
+    site = sites.site("US")
+    t0 = time.perf_counter()
+    sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=15, use_thread_local_curl=False)
+    try:
+        sess.proxies = {"http": proxy_url, "https": proxy_url}
+        sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
+        sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
+        headers = {
+            **amz_fetch.AJAX_HEADERS,
+            **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
+            "accept-language": sites.accept_language(site["language"]),
+            "referer": f"{site['base']}/dp/{asin}",
+        }
+        resp = sess.get(
+            f"{site['base']}/gp/product/ajax/aodAjaxMain",
+            params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
+            headers=headers,
+        )
+        ms = round((time.perf_counter() - t0) * 1000)
+        reason = amz_fetch._blocked_reason(resp)
+        if reason:
+            config.mark_proxy_blocked(proxy_url, f"Amazon blocked: {reason}")
+            return {"target": f"proxy:{idx}", "ok": False, "state": "cooldown", "latency_ms": ms, "error": f"Amazon blocked: {reason}"}
+        if resp.status_code != 200:
+            config.mark_proxy_offline(proxy_url, f"HTTP {resp.status_code}")
+            return {"target": f"proxy:{idx}", "ok": False, "state": "offline", "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
+        config.mark_proxy_ok(proxy_url, ms)
+        return {"target": f"proxy:{idx}", "ok": True, "state": "healthy", "latency_ms": ms, "error": None}
+    except Exception as e:
+        ms = round((time.perf_counter() - t0) * 1000)
+        err = f"{type(e).__name__}: {e}"
+        config.mark_proxy_offline(proxy_url, err)
+        return {"target": f"proxy:{idx}", "ok": False, "state": "offline", "latency_ms": ms, "error": err}
+    finally:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
 def check_all_amazon(asin=None):
-    """Run a live lightweight Amazon check across cPanel (local) + all worker nodes
-    in parallel. Updates active/offline/cooldown states and speed rankings."""
+    """Run a live lightweight Amazon check across cPanel (local), each proxy,
+    and all worker nodes in parallel. Updates active/offline/cooldown states & speeds."""
     global _last_amazon_check, _last_probe
     asin = (asin or AMAZON_CHECK_ASIN).upper()
     with _amz_check_lock:
-        tasks = [("local", None)] + [("worker", u) for u in NODES]
+        tasks = (
+            [("local", None)]
+            + [("proxy", i) for i in range(len(config.AMAZON_PROXIES))]
+            + [("worker", u) for u in NODES]
+        )
 
         def _run(item):
-            kind, url = item
+            kind, arg = item
             if kind == "local":
                 return probe_local_amazon(asin)
-            return _probe_worker_amazon(url, asin)
+            if kind == "proxy":
+                return probe_proxy_amazon(arg, asin)
+            return _probe_worker_amazon(arg, asin)
 
         with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
             results = list(pool.map(_run, tasks))
@@ -502,10 +556,7 @@ def status(refresh=True):
             "fail": _local_stats["fail"],
             "last_error": _local_stats["last_error"],
         }
-        proxies_info = [
-            {"id": f"proxy:{i}", "label": _proxy_label(p, i)}
-            for i, p in enumerate(config.AMAZON_PROXIES)
-        ]
+        proxies_info = config.proxy_statuses()
         age = round(now - _last_amazon_check, 1) if _last_amazon_check > 0 else None
         return {
             "enabled": bool(NODES),
