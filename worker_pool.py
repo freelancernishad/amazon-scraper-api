@@ -287,6 +287,15 @@ def forward(path, query_string):
     return None
 
 
+def _proxy_label(url, idx):
+    """Mask credentials so /health never exposes proxy usernames or passwords."""
+    host = url.split("://", 1)[-1]
+    if "@" in host:
+        host = host.split("@", 1)[1]
+    host = host.split("/", 1)[0]
+    return f"Proxy #{idx + 1} ({host})"
+
+
 def status(refresh=True):
     """Live health/status summary of all configured worker nodes for GET /health."""
     if NODES:
@@ -326,12 +335,17 @@ def status(refresh=True):
             "fail": _local_stats["fail"],
             "last_error": _local_stats["last_error"],
         }
+        proxies_info = [
+            {"id": f"proxy:{i}", "label": _proxy_label(p, i)}
+            for i, p in enumerate(config.AMAZON_PROXIES)
+        ]
         return {
             "enabled": bool(NODES),
             "strategy": "local-first-then-workers",
             "local_cooldown_seconds": int(LOCAL_COOLDOWN_SECONDS),
             "worker_cooldown_seconds": int(WORKER_COOLDOWN_SECONDS),
             "local": local_info,
+            "proxies": proxies_info,
             "online_count": sum(1 for n in out if n["online"]),
             "total_count": len(out),
             "nodes": out,

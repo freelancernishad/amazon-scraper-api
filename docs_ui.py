@@ -1046,7 +1046,7 @@ async function testNodeTarget(target, btn, outEl) {
     outEl.textContent = `ERR: ${err}`;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Test Amazon";
+    btn.textContent = btn.dataset.origLabel || "Test Amazon";
   }
 }
 
@@ -1059,26 +1059,43 @@ async function loadClusterStatus() {
     const h = await resp.json();
     const w = h.workers || {};
     const local = w.local || { state: "healthy", cooldown_remaining_s: 0, ok: 0, fail: 0, last_error: null, proxy_configured: false };
+    const proxies = w.proxies || [];
     const nodes = w.nodes || [];
 
     const cards = [];
-    // cPanel / Local server card
+    // 1. cPanel Direct IP card (always tests direct without proxy)
     cards.push({
-      target: "local",
-      label: "cPanel / Main Server (local)",
+      target: "direct",
+      btnLabel: "Test Direct IP",
+      label: "cPanel Direct IP (No Proxy)",
       state: local.state || "healthy",
       cd: local.cooldown_remaining_s || 0,
       meta: [
-        local.proxy_configured ? `Proxy: ON (${local.proxy_count || 1})` : "Direct IP",
+        local.proxy_configured ? `Active egress: ${proxies.length} Proxy` : "Active egress: Direct",
         `OK: ${local.ok || 0}`,
         `Fail: ${local.fail || 0}`,
       ],
       err: local.last_error,
     });
 
+    // 2. Individual Proxy cards (one per configured AMAZON_PROXY)
+    for (const p of proxies) {
+      cards.push({
+        target: p.id,
+        btnLabel: "Test Proxy",
+        label: p.label,
+        state: "healthy",
+        cd: 0,
+        meta: ["cPanel Egress Proxy"],
+        err: null,
+      });
+    }
+
+    // 3. Worker Node cards (node1, node2, node3, ...)
     for (const n of nodes) {
       cards.push({
         target: n.url,
+        btnLabel: "Test Node",
         label: n.url.replace(/^https?:\/\//, ""),
         state: n.state || "offline",
         cd: n.cooldown_remaining_s || 0,
@@ -1111,7 +1128,7 @@ async function loadClusterStatus() {
               <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
               ${c.err ? `<div class="node-err">${escHtml(c.err)}</div>` : ""}
               <div class="node-actions">
-                <button type="button" class="test-node-btn" data-idx="${idx}">Test Amazon</button>
+                <button type="button" class="test-node-btn" data-idx="${idx}">${escHtml(c.btnLabel || "Test Amazon")}</button>
                 <span id="node-test-out-${idx}" class="node-test-out"></span>
               </div>
             </div>
@@ -1124,6 +1141,7 @@ async function loadClusterStatus() {
     panel.querySelectorAll(".test-node-btn").forEach((btn) => {
       const idx = Number(btn.getAttribute("data-idx"));
       const card = cards[idx];
+      btn.dataset.origLabel = card.btnLabel || "Test Amazon";
       const outEl = document.getElementById(`node-test-out-${idx}`);
       btn.onclick = () => testNodeTarget(card.target, btn, outEl);
     });

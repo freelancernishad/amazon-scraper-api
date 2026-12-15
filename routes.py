@@ -209,40 +209,89 @@ def health():
     })
 
 
+def _probe_amazon_egress(asin, proxy_url=None):
+    """Thread-safe one-off live Amazon price-stock test using either Direct IP
+    (proxy_url=None) or a specific proxy URL, without mutating global config."""
+    import time
+    from curl_cffi import requests as curl_requests
+    from amazon import fetch as amz_fetch, parsers as P, sites
+
+    site = sites.site("US")
+    t0 = time.perf_counter()
+    sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=20, use_thread_local_curl=False)
+    try:
+        if proxy_url:
+            sess.proxies = {"http": proxy_url, "https": proxy_url}
+        sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
+        sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
+        headers = {
+            **amz_fetch.AJAX_HEADERS,
+            **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
+            "accept-language": sites.accept_language(site["language"]),
+            "referer": f"{site['base']}/dp/{asin}",
+        }
+        resp = sess.get(
+            f"{site['base']}/gp/product/ajax/aodAjaxMain",
+            params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
+            headers=headers,
+        )
+        ms = round((time.perf_counter() - t0) * 1000)
+        reason = amz_fetch._blocked_reason(resp)
+        if reason:
+            return {"ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"Amazon blocked: {reason}"}
+        if resp.status_code != 200:
+            return {"ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
+        parsed = P.offers_page(resp.text or "", site)
+        offers_rows = parsed.get("offers") or []
+        priced = [o for o in offers_rows if (o.get("price") or {}).get("amount") is not None]
+        pinned = next((o for o in priced if o.get("is_pinned")), None)
+        primary = pinned or (priced[0] if priced else None)
+        return {
+            "ok": True,
+            "status": 200,
+            "latency_ms": ms,
+            "asin": asin,
+            "price": primary["price"]["amount"] if primary else None,
+            "stock": "In Stock" if primary else "Out of Stock",
+            "error": None,
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - t0) * 1000),
+            "error": f"{type(e).__name__}: {e}",
+        }
+    finally:
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
 @route("/health/test-node", method="GET")
 def test_node():
-    """Live diagnostic: test Amazon price-stock directly on `local` (cPanel) or a configured worker node."""
+    """Live diagnostic: test Amazon directly via `direct` (cPanel Direct IP),
+    `proxy:<idx>` (specific configured proxy), or a configured worker node URL."""
     import time
+    import config
+
     raw = query_dict()
-    target = (raw.get("target") or "local").strip().rstrip("/")
+    target = (raw.get("target") or "direct").strip().rstrip("/")
     asin = (raw.get("product") or "B07QSFHT27").strip().upper()
     t0 = time.perf_counter()
 
-    if target == "local":
+    if target in ("direct", "local"):
+        res = _probe_amazon_egress(asin, proxy_url=None)
+        return json_response({"target": "direct", **res})
+
+    if target.startswith("proxy:"):
         try:
-            cache.set_bypass(True)
-            res = products.price_stock([asin], country="US")
-        except Exception as e:
-            return json_response({
-                "target": "local",
-                "ok": False,
-                "latency_ms": round((time.perf_counter() - t0) * 1000),
-                "error": f"{type(e).__name__}: {e}",
-            })
-        finally:
-            cache.set_bypass(False)
-        ms = round((time.perf_counter() - t0) * 1000)
-        item = (res.get("products") or [{}])[0]
-        err = item.get("error")
-        return json_response({
-            "target": "local",
-            "ok": not bool(err),
-            "latency_ms": ms,
-            "asin": asin,
-            "price": (item.get("price") or {}).get("amount"),
-            "stock": item.get("stock_status"),
-            "error": err,
-        })
+            idx = int(target.split(":", 1)[1])
+            proxy_url = config.AMAZON_PROXIES[idx]
+        except Exception:
+            return json_response({"target": target, "ok": False, "error": "Invalid proxy index"}, 400)
+        res = _probe_amazon_egress(asin, proxy_url=proxy_url)
+        return json_response({"target": target, **res})
 
     if target not in worker_pool.NODES:
         return json_response({"target": target, "ok": False, "error": "Unknown node URL (not in WORKER_NODES)"}, 400)
