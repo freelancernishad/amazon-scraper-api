@@ -1204,14 +1204,17 @@ async function openOverviewView(silent = false) {
     const proxyOff = proxies.filter((p) => p.state === "offline").length;
 
     const routeOrder = w.route_order || [];
+    const localViaProxy = local.egress_mode === "proxy";
+    const localRouteLabel = localViaProxy ? "cPanel (via Proxy)" : "cPanel (local)";
+    const localSpeedMs = local.egress_latency_ms || local.amazon_latency_ms;
     const fastestTarget = routeOrder[0] || "none";
-    const fastestLabel = fastestTarget === "local" ? "cPanel (local)" : fastestTarget.replace(/^https?:\/\//, "");
+    const fastestLabel = fastestTarget === "local" ? localRouteLabel : fastestTarget.replace(/^https?:\/\//, "");
     const fastestMs = fastestTarget === "local"
-      ? local.amazon_latency_ms
+      ? localSpeedMs
       : ((nodes.find((n) => n.url === fastestTarget) || {}).amazon_latency_ms);
 
     const speedOf = (t) => {
-      if (t === "local") return local.amazon_latency_ms ? `${local.amazon_latency_ms}ms` : "ready";
+      if (t === "local") return localSpeedMs ? `${localSpeedMs}ms` : "ready";
       const found = nodes.find((n) => n.url === t);
       return found && found.amazon_latency_ms ? `${found.amazon_latency_ms}ms` : "ready";
     };
@@ -1273,7 +1276,7 @@ async function openOverviewView(silent = false) {
             ${i > 0 ? '<span class="route-arrow">→</span>' : ""}
             <span class="route-step">
               <span class="pill paged">#${i + 1}</span>
-              <span>${escHtml(t === "local" ? "cPanel (local)" : t.replace(/^https?:\/\//, ""))}</span>
+              <span>${escHtml(t === "local" ? localRouteLabel : t.replace(/^https?:\/\//, ""))}</span>
               <span style="color: var(--green)">${escHtml(speedOf(t))}</span>
             </span>
           `).join("") : '<span style="color: var(--red)">No healthy servers available right now (all offline or in cooldown).</span>'}
@@ -1376,7 +1379,7 @@ async function openServersView(silent = false) {
         btnLabel: "Test Direct IP",
         label: "cPanel Direct IP (No Proxy)",
         state: local.state || "healthy",
-        rank: local.priority_rank || null,
+        rank: local.egress_mode === "proxy" ? null : (local.priority_rank || null),
         cd: local.cooldown_remaining_s || 0,
         meta: [
           local.proxy_configured ? `Active egress: ${proxies.length} Proxy` : "Active egress: Direct IP",
@@ -1403,7 +1406,7 @@ async function openServersView(silent = false) {
         btnLabel: "Test Proxy",
         label: p.label,
         state: p.state || "untested",
-        rank: null,
+        rank: (local.egress_mode === "proxy" && local.fastest_proxy_id === p.id) ? (local.priority_rank || null) : null,
         cd: p.cooldown_remaining_s || 0,
         meta: [
           p.latency_ms ? `Amazon: ${p.latency_ms}ms` : (p.last_checked_at ? "Amazon: failed" : "Not tested yet"),

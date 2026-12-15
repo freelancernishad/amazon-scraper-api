@@ -698,11 +698,17 @@ def status(refresh=True):
                 "last_error": st["last_error"],
             })
 
+        proxies_info = config.proxy_statuses()
+        healthy_px = [p for p in proxies_info if p.get("state") == "healthy"]
+        fastest_px = min(healthy_px, key=lambda p: p["latency_ms"] if p.get("latency_ms") is not None else 999999) if healthy_px else None
         local_cd = max(0.0, _local_cooldown_until - now)
         local_info = {
             "state": "cooldown" if local_cd > 0 else "healthy",
             "priority_rank": rank_map.get("local"),
             "amazon_latency_ms": _local_stats["amazon_latency_ms"],
+            "egress_latency_ms": fastest_px["latency_ms"] if fastest_px else _local_stats["amazon_latency_ms"],
+            "egress_mode": "proxy" if fastest_px else "direct",
+            "fastest_proxy_id": fastest_px["id"] if fastest_px else None,
             "cooldown_remaining_s": round(local_cd, 1),
             "last_checked_at": _fmt_ts(_local_stats.get("last_checked_at")),
             "blocked_since": _fmt_ts(_local_stats.get("blocked_since")) if local_cd > 0 else None,
@@ -712,7 +718,6 @@ def status(refresh=True):
             "fail": _local_stats["fail"],
             "last_error": _local_stats["last_error"],
         }
-        proxies_info = config.proxy_statuses()
         in_progress = _check_started_at > 0 and (now - _check_started_at) < 90.0
         if refresh and not in_progress and (_last_amazon_check == 0.0 or (now - _last_amazon_check) >= AMAZON_CHECK_INTERVAL):
             _check_started_at = now
