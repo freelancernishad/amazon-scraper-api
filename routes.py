@@ -7,7 +7,10 @@ Params are validated by the package's own marshmallow schemas
 product link, `seller` an id or a seller link, and so on — and a pasted
 amazon.de / amazon.co.uk … link picks that marketplace by itself.
 """
+from collections import deque
 import json
+import threading
+import time
 from urllib.parse import urlencode
 
 from bottle import request, response, route
@@ -19,6 +22,28 @@ import worker_pool
 from amazon import image_search, influencers, products, rankings, schemas, search, sellers
 from schema_fields import load_query
 from scraper_errors import BadRequest, Blocked, NotFound, UpstreamError
+
+_SERVER_STARTED_AT = time.time()
+_METRICS_LOCK = threading.Lock()
+_REQ_METRICS = {"total": 0, "ok": 0, "error": 0}
+_RECENT_REQUESTS = deque(maxlen=25)
+
+
+def _record_request(path, status_code, latency_ms, cache_state, served_by):
+    with _METRICS_LOCK:
+        _REQ_METRICS["total"] += 1
+        if 200 <= status_code < 400:
+            _REQ_METRICS["ok"] += 1
+        else:
+            _REQ_METRICS["error"] += 1
+        _RECENT_REQUESTS.appendleft({
+            "time": time.strftime("%H:%M:%S", time.localtime()),
+            "path": path,
+            "status": status_code,
+            "latency_ms": round(latency_ms),
+            "cache": cache_state,
+            "served_by": served_by,
+        })
 
 
 def json_response(data, status=200):
@@ -63,12 +88,14 @@ def handle(schema, impl, paginated):
     """Validate -> cache lookup -> call -> cache store -> map errors:
     bad params 400, missing entity 404, Amazon blocks / transport failures 502,
     anything else 500. Pass ?fresh=true on any route to bypass cache."""
+    req_t0 = time.perf_counter()
     raw = query_dict()
     fresh_val = str(raw.pop("fresh", "") or "").strip().lower()
     bypass_cache = fresh_val in ("1", "true", "yes", "on")
 
     data, error = load_query(schema, raw)
     if error:
+        _record_request(request.path, 400, (time.perf_counter() - req_t0) * 1000, "BYPASS", "validation")
         return json_response(error, 400)
 
     cache_key = cache.make_key(request.path, data)
@@ -80,6 +107,7 @@ def handle(schema, impl, paginated):
             response.content_type = "application/json"
             response.set_header("X-Cache", "HIT")
             response.set_header("X-Served-By", "cache")
+            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "HIT", "cache")
             return cached_body
 
     is_router_hop = bool(request.get_header(worker_pool.ROUTER_HOP_HEADER))
@@ -122,16 +150,19 @@ def handle(schema, impl, paginated):
     if not can_route:
         res = _run_local()
         if res[0] == "client_error":
+            _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
             return res[1]
         if res[0] == "blocked":
             _, err_msg, is_blk = res
             msg = f"amazon blocked the request, retry later: {err_msg}" if is_blk else f"amazon request failed: {err_msg}"
+            _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
             return json_response({"error": msg}, 502)
         _, body, store_in_cache, _ms = res
         response.set_header("X-Cache", "MISS")
         response.set_header("X-Served-By", "local")
         if store_in_cache and ttl > 0:
             cache.set(cache_key, body, ttl)
+        _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
         return body
 
     # Multi-node fastest-healthy-first routing (skips offline & cooldown servers completely)
@@ -141,6 +172,7 @@ def handle(schema, impl, paginated):
         if target == "local":
             res = _run_local()
             if res[0] == "client_error":
+                _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
                 return res[1]
             if res[0] == "blocked":
                 _, err_msg, _is_blk = res
@@ -157,6 +189,7 @@ def handle(schema, impl, paginated):
             response.set_header("X-Served-By", "local")
             if store_in_cache and ttl > 0:
                 cache.set(cache_key, body, ttl)
+            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
             return body
         else:
             forwarded = worker_pool.forward_one(target, request.path, request.query_string)
@@ -168,9 +201,11 @@ def handle(schema, impl, paginated):
                 response.set_header("X-Served-By", served_by)
                 if f_status == 200 and ttl > 0:
                     cache.set(cache_key, f_body, ttl)
+                _record_request(request.path, f_status, (time.perf_counter() - req_t0) * 1000, "MISS", served_by)
                 return f_body
 
     response.set_header("X-Served-By", "none")
+    _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "none")
     return json_response({"error": last_error}, 502)
 
 
@@ -285,6 +320,25 @@ def _probe_amazon_egress(asin, proxy_url=None):
             sess.close()
         except Exception:
             pass
+
+
+@route("/health/overview", method="GET")
+def health_overview():
+    """Real-time dashboard overview: uptime, request totals, cache stats,
+    recent request log, and live worker/proxy health + speed rankings."""
+    with _METRICS_LOCK:
+        req_stats = dict(_REQ_METRICS)
+        recent = list(_RECENT_REQUESTS)
+    total = req_stats["total"]
+    req_stats["success_rate_percent"] = round((req_stats["ok"] / total) * 100, 1) if total else 100.0
+    return json_response({
+        "status": "ok",
+        "uptime_seconds": round(time.time() - _SERVER_STARTED_AT),
+        "requests": req_stats,
+        "cache": cache.stats(),
+        "workers": worker_pool.status(refresh=True),
+        "recent_requests": recent,
+    })
 
 
 @route("/health/check-all", method="GET")

@@ -668,15 +668,35 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .status-warn { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
   .status-err { background: rgba(248, 113, 113, 0.16); color: var(--red); }
 
-  .cluster-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 20px; overflow: hidden; }
-  .node-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; padding: 14px 16px; }
-  .node-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .cluster-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
+  .node-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 14px 16px; }
+  .node-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 13px; display: flex; flex-direction: column; gap: 7px; }
   .node-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .node-name { font-family: var(--mono); font-size: 12px; font-weight: 700; word-break: break-all; }
   .node-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
-  .node-err { font-family: var(--mono); font-size: 11px; color: var(--red); background: rgba(248, 113, 113, 0.08); padding: 5px 7px; border-radius: 5px; word-break: break-word; }
+  .node-err { font-family: var(--mono); font-size: 11px; color: var(--red); background: rgba(248, 113, 113, 0.08); padding: 6px 8px; border-radius: 5px; word-break: break-word; }
   .node-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
   .node-test-out { font-family: var(--mono); font-size: 11px; word-break: break-word; }
+
+  .menu-section { padding: 10px 10px 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; }
+  .menu-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: 9px 11px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .menu-btn:hover { border-color: #48526c; }
+  .menu-btn.active { background: var(--accent-soft); border-color: rgba(255, 153, 0, 0.45); color: var(--accent); }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .kpi-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 15px 16px; }
+  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 700; }
+  .kpi-val { font-size: 24px; font-weight: 800; margin-top: 6px; font-family: var(--mono); }
+  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  .route-chain { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 14px 16px; }
+  .route-step { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px; font-family: var(--mono); font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
+  .route-arrow { color: var(--muted); font-weight: 700; }
+
+  .req-table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
+  .req-table th, .req-table td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--border); }
+  .req-table th { color: var(--muted); font-family: var(--sans); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; background: var(--panel-2); }
+  .req-table tr:last-child td { border-bottom: none; }
 
   .response-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; max-height: 62vh; overflow: auto; margin: 0; white-space: pre; }
   .tab-bar { display: inline-flex; gap: 6px; }
@@ -693,8 +713,18 @@ DOCS_HTML = r"""<!DOCTYPE html>
 <div class="layout">
   <aside class="sidebar">
     <div class="brand">
-      <h1>Amazon Scraper <span class="badge">LOCAL</span></h1>
+      <h1>Amazon Scraper <span class="badge">LIVE</span></h1>
       <p id="ep-count">Loading endpoints…</p>
+    </div>
+    <div class="menu-section">
+      <button type="button" id="menu-overview" class="menu-btn">
+        <span>Overview Dashboard</span>
+        <span class="pill paged" id="menu-online-badge">…</span>
+      </button>
+      <button type="button" id="menu-servers" class="menu-btn">
+        <span>Servers &amp; Cooldowns</span>
+        <span class="pill" id="menu-cd-badge">Test</span>
+      </button>
     </div>
     <div class="filter-box">
       <input id="filter" type="text" placeholder="Filter endpoints (e.g. price, bulk, search)…" />
@@ -703,17 +733,19 @@ DOCS_HTML = r"""<!DOCTYPE html>
   </aside>
 
   <main class="main">
-    <div id="cluster-panel"></div>
-    <div id="main"><p style="color: var(--muted)">Loading API specification…</p></div>
+    <div id="main"><p style="color: var(--muted)">Loading…</p></div>
   </main>
 </div>
 
 <script>
 let SPEC = null;
 let ACTIVE = null;
+let ACTIVE_VIEW = "overview"; // "overview" | "servers" | "endpoint"
 let LAST_JSON = "";
 let EXAMPLE_JSON = "";
 let ACTIVE_TAB = "example";
+let AUTO_REFRESH = true;
+let REFRESH_TIMER = null;
 
 function escHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -911,7 +943,10 @@ function renderInput(p) {
 }
 
 function selectEndpoint(ep) {
+  stopAutoRefresh();
+  ACTIVE_VIEW = "endpoint";
   ACTIVE = ep;
+  updateMenuHighlight();
   window.location.hash = ep.path;
   renderNav(document.getElementById("filter").value);
 
@@ -1019,10 +1054,61 @@ function selectEndpoint(ep) {
   setResponseTab("example");
 }
 
+function stopAutoRefresh() {
+  if (REFRESH_TIMER) {
+    clearInterval(REFRESH_TIMER);
+    REFRESH_TIMER = null;
+  }
+}
+
+function startAutoRefresh(fn) {
+  stopAutoRefresh();
+  if (AUTO_REFRESH) {
+    REFRESH_TIMER = setInterval(fn, 10000);
+  }
+}
+
+function updateMenuHighlight() {
+  const mOv = document.getElementById("menu-overview");
+  const mSv = document.getElementById("menu-servers");
+  if (mOv) mOv.classList.toggle("active", ACTIVE_VIEW === "overview");
+  if (mSv) mSv.classList.toggle("active", ACTIVE_VIEW === "servers");
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 function stateBadge(state, cd) {
   if (state === "healthy") return `<span class="status-pill status-ok">HEALTHY</span>`;
-  if (state === "cooldown") return `<span class="status-pill status-warn">COOLDOWN (${Math.ceil(cd || 0)}s)</span>`;
+  if (state === "cooldown") return `<span class="status-pill status-warn">COOLDOWN (${fmtDuration(cd)})</span>`;
   return `<span class="status-pill status-err">OFFLINE</span>`;
+}
+
+function updateSidebarBadges(w) {
+  const ob = document.getElementById("menu-online-badge");
+  const cb = document.getElementById("menu-cd-badge");
+  if (!w) return;
+  const totalServers = 1 + (w.total_count || 0);
+  const onlineServers = ((w.local || {}).state === "healthy" ? 1 : 0) + (w.nodes || []).filter((n) => n.state === "healthy").length;
+  const blockedCount = ((w.local || {}).state === "cooldown" ? 1 : 0) + (w.nodes || []).filter((n) => n.state === "cooldown").length;
+  const offlineCount = (w.nodes || []).filter((n) => n.state === "offline").length;
+  if (ob) ob.textContent = `${onlineServers}/${totalServers} OK`;
+  if (cb) {
+    if (blockedCount > 0 || offlineCount > 0) {
+      cb.textContent = `${blockedCount} CD · ${offlineCount} OFF`;
+      cb.style.color = "#fbbf24";
+    } else {
+      cb.textContent = "All OK";
+      cb.style.color = "var(--green)";
+    }
+  }
 }
 
 async function testNodeTarget(target, btn, outEl) {
@@ -1050,10 +1136,160 @@ async function testNodeTarget(target, btn, outEl) {
   }
 }
 
-async function loadClusterStatus() {
-  const panel = document.getElementById("cluster-panel");
-  if (!panel) return;
-  panel.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Server &amp; Worker Nodes Status</h2><span style="color: var(--muted); font-size: 12px;">Checking live health…</span></div></div>`;
+async function openOverviewView(silent = false) {
+  ACTIVE_VIEW = "overview";
+  ACTIVE = null;
+  updateMenuHighlight();
+  window.location.hash = "#overview";
+  if (SPEC) renderNav(document.getElementById("filter").value);
+  const main = document.getElementById("main");
+  if (!silent) {
+    main.innerHTML = `<p style="color: var(--muted)">Loading real-time overview dashboard…</p>`;
+  }
+  try {
+    const resp = await fetch("/health/overview");
+    const ov = await resp.json();
+    const w = ov.workers || {};
+    const req = ov.requests || {};
+    const c = ov.cache || {};
+    const local = w.local || {};
+    const nodes = w.nodes || [];
+    const recent = ov.recent_requests || [];
+    updateSidebarBadges(w);
+
+    const healthyCount = (local.state === "healthy" ? 1 : 0) + nodes.filter((n) => n.state === "healthy").length;
+    const cooldownCount = (local.state === "cooldown" ? 1 : 0) + nodes.filter((n) => n.state === "cooldown").length;
+    const offlineCount = nodes.filter((n) => n.state === "offline").length;
+    const totalServers = 1 + nodes.length;
+
+    const routeOrder = w.route_order || [];
+    const fastestTarget = routeOrder[0] || "none";
+    const fastestLabel = fastestTarget === "local" ? "cPanel (local)" : fastestTarget.replace(/^https?:\/\//, "");
+    const fastestMs = fastestTarget === "local"
+      ? local.amazon_latency_ms
+      : ((nodes.find((n) => n.url === fastestTarget) || {}).amazon_latency_ms);
+
+    const speedOf = (t) => {
+      if (t === "local") return local.amazon_latency_ms ? `${local.amazon_latency_ms}ms` : "ready";
+      const found = nodes.find((n) => n.url === t);
+      return found && found.amazon_latency_ms ? `${found.amazon_latency_ms}ms` : "ready";
+    };
+
+    main.innerHTML = `
+      <div class="header-row" style="margin-bottom: 18px;">
+        <div>
+          <h2 class="ep-title">Total Overview Dashboard</h2>
+          <p class="ep-summary">Real-time cluster health, fastest-server routing order, cache hit rate &amp; live request log.</p>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="ov-auto-btn">${AUTO_REFRESH ? "Auto-Refresh: ON (10s)" : "Auto-Refresh: OFF"}</button>
+          <button type="button" id="ov-check-btn" class="primary">Run Full Amazon Check</button>
+          <button type="button" id="ov-refresh-btn">Refresh Now</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Healthy Servers</div>
+          <div class="kpi-val" style="color: var(--green)">${healthyCount} / ${totalServers}</div>
+          <div class="kpi-sub">${cooldownCount} in cooldown · ${offlineCount} offline</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">#1 Fastest Active Server</div>
+          <div class="kpi-val" style="font-size: 16px; color: var(--accent)">${escHtml(fastestLabel)}</div>
+          <div class="kpi-sub">${fastestMs ? `Amazon speed: ${fastestMs} ms` : "Run Full Check to measure"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">API Requests (Session)</div>
+          <div class="kpi-val">${req.total || 0}</div>
+          <div class="kpi-sub">OK: ${req.ok || 0} · Err: ${req.error || 0} (${req.success_rate_percent ?? 100}%)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">SQLite Cache Performance</div>
+          <div class="kpi-val" style="color: var(--blue)">${c.hit_rate_percent || 0}%</div>
+          <div class="kpi-sub">${c.hits || 0} hits · ${c.misses || 0} misses · ${c.entries || 0} cached items</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Server Uptime</div>
+          <div class="kpi-val">${fmtDuration(ov.uptime_seconds)}</div>
+          <div class="kpi-sub">Last Amazon check: ${w.last_amazon_check_ago_s !== null && w.last_amazon_check_ago_s !== undefined ? fmtDuration(w.last_amazon_check_ago_s) + " ago" : "not yet"}</div>
+        </div>
+      </div>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Live Routing Priority Order (Fastest Healthy First)</h2>
+          <button type="button" id="goto-servers-btn">Manage &amp; Test Servers →</button>
+        </div>
+        <div class="route-chain">
+          ${routeOrder.length ? routeOrder.map((t, i) => `
+            ${i > 0 ? '<span class="route-arrow">→</span>' : ""}
+            <span class="route-step">
+              <span class="pill paged">#${i + 1}</span>
+              <span>${escHtml(t === "local" ? "cPanel (local)" : t.replace(/^https?:\/\//, ""))}</span>
+              <span style="color: var(--green)">${escHtml(speedOf(t))}</span>
+            </span>
+          `).join("") : '<span style="color: var(--red)">No healthy servers available right now (all offline or in cooldown).</span>'}
+        </div>
+      </section>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Recent Live Requests (Last ${recent.length})</h2>
+          <span style="font-size: 12px; color: var(--muted)">Real-time log on this server</span>
+        </div>
+        <div style="overflow-x: auto;">
+          ${recent.length ? `
+            <table class="req-table">
+              <thead><tr><th>Time</th><th>Endpoint</th><th>Status</th><th>Cache</th><th>Served By</th><th>Latency</th></tr></thead>
+              <tbody>
+                ${recent.map((r) => `
+                  <tr>
+                    <td>${escHtml(r.time)}</td>
+                    <td>${escHtml(r.path)}</td>
+                    <td><span class="status-pill ${r.status < 400 ? "status-ok" : "status-err"}">${r.status}</span></td>
+                    <td>${r.cache === "HIT" ? '<span class="status-pill status-ok">HIT</span>' : '<span class="pill paged">MISS</span>'}</td>
+                    <td>${escHtml(String(r.served_by || "").replace(/^https?:\/\//, ""))}</td>
+                    <td>${r.latency_ms} ms</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          ` : '<p style="padding: 16px; margin: 0; color: var(--muted)">No API requests recorded yet since server start.</p>'}
+        </div>
+      </section>
+    `;
+
+    document.getElementById("ov-refresh-btn").onclick = () => openOverviewView(false);
+    document.getElementById("goto-servers-btn").onclick = () => openServersView();
+    document.getElementById("ov-auto-btn").onclick = () => {
+      AUTO_REFRESH = !AUTO_REFRESH;
+      if (AUTO_REFRESH) startAutoRefresh(() => openOverviewView(true));
+      else stopAutoRefresh();
+      openOverviewView(true);
+    };
+    document.getElementById("ov-check-btn").onclick = async (e) => {
+      const b = e.target;
+      b.disabled = true;
+      b.textContent = "Checking all servers…";
+      try { await fetch("/health/check-all"); } finally { await openOverviewView(false); }
+    };
+    startAutoRefresh(() => openOverviewView(true));
+  } catch (err) {
+    main.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Overview Dashboard</h2><span class="status-pill status-err">Failed to load /health/overview</span></div></div>`;
+  }
+}
+
+async function openServersView(silent = false) {
+  ACTIVE_VIEW = "servers";
+  ACTIVE = null;
+  updateMenuHighlight();
+  window.location.hash = "#servers";
+  if (SPEC) renderNav(document.getElementById("filter").value);
+  const main = document.getElementById("main");
+  if (!silent) {
+    main.innerHTML = `<p style="color: var(--muted)">Loading server, proxy &amp; cooldown status…</p>`;
+  }
   try {
     const resp = await fetch("/health");
     const h = await resp.json();
@@ -1061,27 +1297,24 @@ async function loadClusterStatus() {
     const local = w.local || { state: "healthy", cooldown_remaining_s: 0, ok: 0, fail: 0, last_error: null, proxy_configured: false };
     const proxies = w.proxies || [];
     const nodes = w.nodes || [];
+    updateSidebarBadges(w);
 
-    const cards = [];
-    // 1. cPanel Direct IP card (always tests direct without proxy)
-    cards.push({
-      target: "direct",
-      btnLabel: "Test Direct IP",
-      label: "cPanel / Main Server",
-      state: local.state || "healthy",
-      rank: local.priority_rank || null,
-      cd: local.cooldown_remaining_s || 0,
-      meta: [
-        local.proxy_configured ? `Egress: ${proxies.length} Proxy` : "Egress: Direct IP",
-        local.amazon_latency_ms ? `Amazon: ${local.amazon_latency_ms}ms` : "Amazon: not tested",
-        `OK: ${local.ok || 0} / Fail: ${local.fail || 0}`,
-      ],
-      err: local.last_error,
-    });
-
-    // 2. Individual Proxy cards (one per configured AMAZON_PROXY)
-    for (const p of proxies) {
-      cards.push({
+    const localCards = [
+      {
+        target: "direct",
+        btnLabel: "Test Direct IP",
+        label: "cPanel Direct IP (No Proxy)",
+        state: local.state || "healthy",
+        rank: local.priority_rank || null,
+        cd: local.cooldown_remaining_s || 0,
+        meta: [
+          local.proxy_configured ? `Active egress: ${proxies.length} Proxy` : "Active egress: Direct IP",
+          local.amazon_latency_ms ? `Amazon: ${local.amazon_latency_ms}ms` : "Amazon: not tested",
+          `OK: ${local.ok || 0} / Fail: ${local.fail || 0}`,
+        ],
+        err: local.last_error,
+      },
+      ...proxies.map((p) => ({
         target: p.id,
         btnLabel: "Test Proxy",
         label: p.label,
@@ -1090,94 +1323,110 @@ async function loadClusterStatus() {
         cd: 0,
         meta: ["cPanel Egress Proxy"],
         err: null,
-      });
-    }
+      })),
+    ];
 
-    // 3. Worker Node cards (node1, node2, node3, ...)
-    for (const n of nodes) {
-      cards.push({
-        target: n.url,
-        btnLabel: "Test Node",
-        label: n.url.replace(/^https?:\/\//, ""),
-        state: n.state || "offline",
-        rank: n.priority_rank || null,
-        cd: n.cooldown_remaining_s || 0,
-        meta: [
-          n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : (n.latency_ms ? `Ping: ${n.latency_ms}ms` : "No ping"),
-          `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
-        ],
-        err: n.last_error,
-      });
-    }
+    const workerCards = nodes.map((n) => ({
+      target: n.url,
+      btnLabel: "Test Node",
+      label: n.url.replace(/^https?:\/\//, ""),
+      state: n.state || "offline",
+      rank: n.priority_rank || null,
+      cd: n.cooldown_remaining_s || 0,
+      meta: [
+        n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : "Amazon: not tested",
+        n.latency_ms ? `Ping: ${n.latency_ms}ms` : "Offline",
+        `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
+      ],
+      err: n.last_error,
+    }));
 
-    const lastChk = w.last_amazon_check_ago_s !== null && w.last_amazon_check_ago_s !== undefined
-      ? `last check ${Math.round(w.last_amazon_check_ago_s)}s ago`
-      : "not yet checked";
-    const summaryTxt = w.enabled
-      ? `${w.online_count || 0}/${w.total_count || 0} workers online · fastest-healthy-first · ${lastChk}`
-      : `Single-server mode · ${lastChk}`;
+    const renderCards = (list, prefix) => list.map((c, idx) => `
+      <div class="node-box">
+        <div class="node-top">
+          <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
+          ${stateBadge(c.state, c.cd)}
+        </div>
+        <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
+        ${c.err ? `<div class="node-err">${escHtml(c.err)}</div>` : ""}
+        <div class="node-actions">
+          <button type="button" class="test-node-btn" data-prefix="${prefix}" data-idx="${idx}">${escHtml(c.btnLabel)}</button>
+          <span id="out-${prefix}-${idx}" class="node-test-out"></span>
+        </div>
+      </div>
+    `).join("");
 
-    panel.innerHTML = `
+    main.innerHTML = `
+      <div class="header-row" style="margin-bottom: 18px;">
+        <div>
+          <h2 class="ep-title">Servers, Proxies &amp; Cooldown Status</h2>
+          <p class="ep-summary">Test cPanel Direct IP, each Proxy, and every Worker Node individually. Blocked servers auto-enter cooldown (cPanel: ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m, Workers: ${Math.round((w.worker_cooldown_seconds || 300) / 60)}m).</p>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="sv-check-btn" class="primary">Run Full Amazon Check</button>
+          <button type="button" id="sv-refresh-btn">Refresh Status</button>
+        </div>
+      </div>
+
+      <section class="cluster-card">
+        <div class="card-head"><h2>cPanel Main Server &amp; Proxies (${localCards.length})</h2></div>
+        <div class="node-grid">${renderCards(localCards, "local")}</div>
+      </section>
+
       <section class="cluster-card">
         <div class="card-head">
-          <h2>Server &amp; Worker Nodes Status <span style="font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px;">${escHtml(summaryTxt)}</span></h2>
-          <div class="btn-row">
-            <button type="button" id="check-all-btn" class="primary" style="padding: 6px 12px; font-size: 12px;">Run Full Amazon Check</button>
-            <button type="button" id="refresh-cluster-btn">Refresh Status</button>
-          </div>
+          <h2>Worker Nodes (${w.online_count || 0}/${w.total_count || 0} Online)</h2>
+          <span style="font-size: 12px; color: var(--muted)">Ranked by fastest Amazon speed</span>
         </div>
         <div class="node-grid">
-          ${cards.map((c, idx) => `
-            <div class="node-box">
-              <div class="node-top">
-                <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
-                ${stateBadge(c.state, c.cd)}
-              </div>
-              <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
-              ${c.err ? `<div class="node-err">${escHtml(c.err)}</div>` : ""}
-              <div class="node-actions">
-                <button type="button" class="test-node-btn" data-idx="${idx}">${escHtml(c.btnLabel || "Test Amazon")}</button>
-                <span id="node-test-out-${idx}" class="node-test-out"></span>
-              </div>
-            </div>
-          `).join("")}
+          ${workerCards.length ? renderCards(workerCards, "worker") : '<p style="color: var(--muted); margin: 0;">No WORKER_NODES configured on this server.</p>'}
         </div>
       </section>
     `;
 
-    document.getElementById("refresh-cluster-btn").onclick = loadClusterStatus;
-    document.getElementById("check-all-btn").onclick = async (e) => {
+    document.getElementById("sv-refresh-btn").onclick = () => openServersView(false);
+    document.getElementById("sv-check-btn").onclick = async (e) => {
       const b = e.target;
       b.disabled = true;
       b.textContent = "Checking all servers…";
-      try {
-        await fetch("/health/check-all");
-      } finally {
-        await loadClusterStatus();
-      }
+      try { await fetch("/health/check-all"); } finally { await openServersView(false); }
     };
-    panel.querySelectorAll(".test-node-btn").forEach((btn) => {
+    main.querySelectorAll(".test-node-btn").forEach((btn) => {
+      const prefix = btn.getAttribute("data-prefix");
       const idx = Number(btn.getAttribute("data-idx"));
-      const card = cards[idx];
-      btn.dataset.origLabel = card.btnLabel || "Test Amazon";
-      const outEl = document.getElementById(`node-test-out-${idx}`);
+      const card = prefix === "local" ? localCards[idx] : workerCards[idx];
+      btn.dataset.origLabel = card.btnLabel;
+      const outEl = document.getElementById(`out-${prefix}-${idx}`);
       btn.onclick = () => testNodeTarget(card.target, btn, outEl);
     });
+    stopAutoRefresh();
   } catch (err) {
-    panel.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Server &amp; Worker Nodes Status</h2><span class="status-pill status-err">Failed to load /health</span></div></div>`;
+    main.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Servers &amp; Cooldowns</h2><span class="status-pill status-err">Failed to load /health</span></div></div>`;
   }
 }
 
 async function init() {
-  loadClusterStatus();
+  document.getElementById("menu-overview").onclick = () => openOverviewView(false);
+  document.getElementById("menu-servers").onclick = () => openServersView(false);
   const resp = await fetch("/docs/spec.json");
   SPEC = await resp.json();
   document.getElementById("ep-count").textContent =
     `${SPEC.endpoints.length} endpoints · ${SPEC.countries.length} marketplaces`;
   document.getElementById("filter").addEventListener("input", (e) => renderNav(e.target.value));
-  const hashPath = window.location.hash.slice(1);
-  const initial = SPEC.endpoints.find((e) => e.path === hashPath) || SPEC.endpoints[0];
-  selectEndpoint(initial);
+  const hash = window.location.hash;
+  if (hash === "#servers") {
+    openServersView(false);
+  } else if (hash && hash.startsWith("#/")) {
+    const ep = SPEC.endpoints.find((e) => e.path === hash.slice(1));
+    if (ep) {
+      selectEndpoint(ep);
+      fetch("/health").then((r) => r.json()).then((h) => updateSidebarBadges(h.workers)).catch(() => {});
+    } else {
+      openOverviewView(false);
+    }
+  } else {
+    openOverviewView(false);
+  }
 }
 
 init();

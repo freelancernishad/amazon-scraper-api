@@ -58,6 +58,8 @@ ROUTE_TTLS = {
 _lock = threading.Lock()
 _conn = None
 _writes = 0
+_hits = 0
+_misses = 0
 _local = threading.local()
 
 
@@ -102,6 +104,7 @@ def ttl_for(path):
 
 def get(key):
     """Return cached raw JSON string if present and unexpired, else None."""
+    global _hits, _misses
     if not CACHE_ENABLED or is_bypassed():
         return None
     now = time.time()
@@ -111,15 +114,41 @@ def get(key):
                 "SELECT payload, expires_at FROM api_cache WHERE key = ?", (key,)
             ).fetchone()
             if row is None:
+                _misses += 1
                 return None
             payload, expires_at = row
             if expires_at <= now:
                 _db().execute("DELETE FROM api_cache WHERE key = ?", (key,))
                 _db().commit()
+                _misses += 1
                 return None
+            _hits += 1
             return payload
     except Exception:
         return None
+
+
+def stats():
+    """Return lightweight cache hit/miss and stored entry count for the dashboard."""
+    now = time.time()
+    entries = 0
+    if CACHE_ENABLED:
+        try:
+            with _lock:
+                row = _db().execute(
+                    "SELECT COUNT(*) FROM api_cache WHERE expires_at > ?", (now,)
+                ).fetchone()
+                entries = int(row[0]) if row else 0
+        except Exception:
+            entries = 0
+    total = _hits + _misses
+    return {
+        "enabled": CACHE_ENABLED,
+        "entries": entries,
+        "hits": _hits,
+        "misses": _misses,
+        "hit_rate_percent": round((_hits / total) * 100, 1) if total else 0.0,
+    }
 
 
 def set(key, payload_json, ttl):
