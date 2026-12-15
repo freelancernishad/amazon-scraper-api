@@ -1080,14 +1080,33 @@ function fmtDuration(sec) {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  if (h > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
 }
 
+function cdSpan(sec, prefix = "", suffix = "", doneText = "due now") {
+  const secs = Math.max(0, Math.round(sec || 0));
+  const until = Date.now() + secs * 1000;
+  const txt = secs > 0 ? `${prefix}${fmtDuration(secs)}${suffix}` : doneText;
+  return `<span class="live-cd" data-until="${until}" data-prefix="${escHtml(prefix)}" data-suffix="${escHtml(suffix)}" data-done="${escHtml(doneText)}">${escHtml(txt)}</span>`;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  document.querySelectorAll(".live-cd").forEach((el) => {
+    const until = Number(el.getAttribute("data-until") || "0");
+    const rem = Math.max(0, Math.round((until - now) / 1000));
+    const pre = el.getAttribute("data-prefix") || "";
+    const suf = el.getAttribute("data-suffix") || "";
+    const done = el.getAttribute("data-done") || "due now";
+    el.textContent = rem > 0 ? `${pre}${fmtDuration(rem)}${suf}` : done;
+  });
+}, 1000);
+
 function stateBadge(state, cd) {
   if (state === "healthy") return `<span class="status-pill status-ok">HEALTHY</span>`;
-  if (state === "cooldown") return `<span class="status-pill status-warn">COOLDOWN (${fmtDuration(cd)})</span>`;
+  if (state === "cooldown") return `<span class="status-pill status-warn">${cdSpan(cd, "COOLDOWN (", ")", "RECHECKING…")}</span>`;
   if (state === "untested") return `<span class="pill">UNTESTED</span>`;
   return `<span class="status-pill status-err">OFFLINE</span>`;
 }
@@ -1240,7 +1259,7 @@ async function openOverviewView(silent = false) {
         <div class="kpi-card">
           <div class="kpi-label">Check Schedule &amp; Uptime</div>
           <div class="kpi-val">${fmtDuration(ov.uptime_seconds)}</div>
-          <div class="kpi-sub">Last check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at.slice(11)) : "not yet"} · Next in: ${w.next_check_in_s !== undefined ? fmtDuration(w.next_check_in_s) : "—"}</div>
+          <div class="kpi-sub">Last check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at.slice(11)) : "not yet"} · Next in: ${w.next_check_in_s !== undefined ? cdSpan(w.next_check_in_s, "", "", "due now") : "—"}</div>
         </div>
       </div>
 
@@ -1344,6 +1363,9 @@ async function openServersView(silent = false) {
     const nodes = w.nodes || [];
     updateSidebarBadges(w);
 
+    const nextFullS = w.next_check_in_s !== undefined ? w.next_check_in_s : (w.amazon_check_interval_s || 600);
+    const nextPingS = w.next_ping_in_s !== undefined ? w.next_ping_in_s : (w.health_interval_s || 30);
+
     const directCards = [
       {
         target: "direct",
@@ -1359,43 +1381,64 @@ async function openServersView(silent = false) {
           local.last_checked_at ? `Checked: ${local.last_checked_at.slice(11)}` : "",
           local.blocked_since ? `Blocked since: ${local.blocked_since.slice(11)}` : "",
         ].filter(Boolean),
+        recheckHtml: local.state === "cooldown"
+          ? `Recheck in: ${cdSpan(Math.min(nextFullS || 600, Math.max(0, (local.cooldown_remaining_s || 0) - 60)), "", "", "due now")}`
+          : "",
         err: local.last_error,
       },
     ];
 
-    const proxyCards = proxies.map((p) => ({
-      target: p.id,
-      btnLabel: "Test Proxy",
-      label: p.label,
-      state: p.state || "untested",
-      rank: null,
-      cd: p.cooldown_remaining_s || 0,
-      meta: [
-        p.latency_ms ? `Amazon: ${p.latency_ms}ms` : (p.last_checked_at ? "Amazon: failed" : "Not tested yet"),
-        `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
-        p.last_checked_at ? `Checked: ${p.last_checked_at.slice(11)}` : "",
-        p.offline_since ? `Down since: ${p.offline_since.slice(11)}` : "",
-      ].filter(Boolean),
-      err: p.last_error,
-    }));
+    const proxyCards = proxies.map((p) => {
+      let recheckHtml = "";
+      if (p.state === "offline" || p.state === "cooldown") {
+        const soonest = Math.min(nextFullS || 600, p.cooldown_remaining_s || nextFullS || 600);
+        recheckHtml = `Recheck in: ${cdSpan(soonest, "", "", "due now")}`;
+      }
+      return {
+        target: p.id,
+        btnLabel: "Test Proxy",
+        label: p.label,
+        state: p.state || "untested",
+        rank: null,
+        cd: p.cooldown_remaining_s || 0,
+        meta: [
+          p.latency_ms ? `Amazon: ${p.latency_ms}ms` : (p.last_checked_at ? "Amazon: failed" : "Not tested yet"),
+          `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
+          p.last_checked_at ? `Checked: ${p.last_checked_at.slice(11)}` : "",
+          p.offline_since ? `Down since: ${p.offline_since.slice(11)}` : "",
+        ].filter(Boolean),
+        recheckHtml,
+        err: p.last_error,
+      };
+    });
 
-    const workerCards = nodes.map((n) => ({
-      target: n.url,
-      btnLabel: "Test Node",
-      label: n.url.replace(/^https?:\/\//, ""),
-      state: n.state || "offline",
-      rank: n.priority_rank || null,
-      cd: n.cooldown_remaining_s || 0,
-      meta: [
-        n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : "Amazon: not tested",
-        n.latency_ms ? `Ping: ${n.latency_ms}ms` : "Offline",
-        `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
-        n.last_checked_at ? `Checked: ${n.last_checked_at.slice(11)}` : "",
-        n.offline_since ? `Offline since: ${n.offline_since.slice(11)}` : "",
-        n.blocked_since ? `Blocked since: ${n.blocked_since.slice(11)}` : "",
-      ].filter(Boolean),
-      err: n.last_error,
-    }));
+    const workerCards = nodes.map((n) => {
+      let recheckHtml = "";
+      if (n.state === "offline") {
+        recheckHtml = `Online ping in: ${cdSpan(nextPingS, "", "", "now")} · Full check in: ${cdSpan(nextFullS, "", "", "due now")}`;
+      } else if (n.state === "cooldown") {
+        const soonest = Math.min(nextFullS || 600, Math.max(0, (n.cooldown_remaining_s || 0) - 60));
+        recheckHtml = `Recheck in: ${cdSpan(soonest, "", "", "due now")}`;
+      }
+      return {
+        target: n.url,
+        btnLabel: "Test Node",
+        label: n.url.replace(/^https?:\/\//, ""),
+        state: n.state || "offline",
+        rank: n.priority_rank || null,
+        cd: n.cooldown_remaining_s || 0,
+        meta: [
+          n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : "Amazon: not tested",
+          n.latency_ms ? `Ping: ${n.latency_ms}ms` : "Offline",
+          `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
+          n.last_checked_at ? `Checked: ${n.last_checked_at.slice(11)}` : "",
+          n.offline_since ? `Offline since: ${n.offline_since.slice(11)}` : "",
+          n.blocked_since ? `Blocked since: ${n.blocked_since.slice(11)}` : "",
+        ].filter(Boolean),
+        recheckHtml,
+        err: n.last_error,
+      };
+    });
 
     const renderCards = (list, prefix) => list.map((c, idx) => `
       <div class="node-box">
@@ -1403,7 +1446,7 @@ async function openServersView(silent = false) {
           <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
           <span id="badge-${prefix}-${idx}">${stateBadge(c.state, c.cd)}</span>
         </div>
-        <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
+        <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}${c.recheckHtml ? `<span style="color:#fbbf24;">${c.recheckHtml}</span>` : ""}</div>
         <div id="err-${prefix}-${idx}" class="node-err" style="${c.err ? "" : "display:none;"}">${c.err ? escHtml(c.err) : ""}</div>
         <div class="node-actions">
           <button type="button" class="test-node-btn" data-prefix="${prefix}" data-idx="${idx}">${escHtml(c.btnLabel)}</button>
@@ -1416,7 +1459,7 @@ async function openServersView(silent = false) {
       <div class="header-row" style="margin-bottom: 18px;">
         <div>
           <h2 class="ep-title">Servers, Proxies &amp; Cooldown Status</h2>
-          <p class="ep-summary">All states persisted in SQLite DB · Last full check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at) : "not yet"} · Next check in: ${w.next_check_in_s !== undefined ? fmtDuration(w.next_check_in_s) : "—"} (Cooldown: cPanel ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / Workers ${Math.round((w.worker_cooldown_seconds || 900) / 60)}m)</p>
+          <p class="ep-summary">All states persisted in SQLite DB · Last full check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at) : "not yet"} · Next full check in: <strong style="color:#fbbf24;">${cdSpan(nextFullS, "", "", "due now")}</strong> (Offline ping: every ${w.health_interval_s || 30}s · Cooldown: cPanel ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / Proxy ${Math.round((w.proxy_cooldown_seconds || 1800) / 60)}m / Workers ${Math.round((w.worker_cooldown_seconds || 900) / 60)}m)</p>
         </div>
         <div class="btn-row">
           <button type="button" id="sv-check-btn" class="primary">Run Full Amazon Check</button>

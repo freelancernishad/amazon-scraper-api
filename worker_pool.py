@@ -698,15 +698,19 @@ def status(refresh=True):
         proxies_info = config.proxy_statuses()
         age = round(now - _last_amazon_check, 1) if _last_amazon_check > 0 else None
         next_in = round(max(0.0, (_last_amazon_check + AMAZON_CHECK_INTERVAL) - now), 1) if _last_amazon_check > 0 else 0.0
+        next_ping_in = round(max(0.0, (_last_probe + HEALTH_INTERVAL) - now), 1) if _last_probe > 0 else 0.0
         return {
             "enabled": bool(NODES),
             "strategy": "fastest-healthy-first",
             "local_cooldown_seconds": int(LOCAL_COOLDOWN_SECONDS),
             "worker_cooldown_seconds": int(WORKER_COOLDOWN_SECONDS),
+            "proxy_cooldown_seconds": int(config.PROXY_COOLDOWN_SECONDS),
+            "health_interval_s": int(HEALTH_INTERVAL),
             "amazon_check_interval_s": int(AMAZON_CHECK_INTERVAL),
             "last_amazon_check_at": _fmt_ts(_last_amazon_check) if _last_amazon_check > 0 else None,
             "last_amazon_check_ago_s": age,
             "next_check_in_s": next_in,
+            "next_ping_in_s": next_ping_in,
             "next_check_at": _fmt_ts(_last_amazon_check + AMAZON_CHECK_INTERVAL) if _last_amazon_check > 0 else None,
             "route_order": order,
             "local": local_info,
