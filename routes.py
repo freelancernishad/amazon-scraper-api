@@ -85,74 +85,93 @@ def handle(schema, impl, paginated):
     is_router_hop = bool(request.get_header(worker_pool.ROUTER_HOP_HEADER))
     can_route = worker_pool.enabled() and not is_router_hop
 
-    def _try_workers():
-        forwarded = worker_pool.forward(request.path, request.query_string)
-        if forwarded is None:
-            return None
-        f_status, f_body, served_by = forwarded
-        response.status = f_status
-        response.content_type = "application/json"
-        response.set_header("X-Cache", "MISS")
-        response.set_header("X-Served-By", served_by)
-        if f_status == 200 and ttl > 0:
-            cache.set(cache_key, f_body, ttl)
-        return f_body
+    def _run_local():
+        import time as _time
+        t0 = _time.perf_counter()
+        try:
+            cache.set_bypass(bypass_cache)
+            result = impl(**data)
+        except ValueError as e:
+            return ("client_error", json_response({"error": str(e)}, 400))
+        except BadRequest as e:
+            return ("client_error", json_response({"error": f"amazon rejected the request: {e}"}, 400))
+        except NotFound as e:
+            return ("client_error", json_response({"error": str(e) or "not found"}, 404))
+        except (Blocked, UpstreamError) as e:
+            return ("blocked", str(e) or type(e).__name__, isinstance(e, Blocked))
+        except Exception as e:
+            return ("client_error", json_response({"error": f"{type(e).__name__}: {e}"}, 500))
+        finally:
+            cache.set_bypass(False)
 
-    # If cPanel (local) is in 30-min cooldown, skip cPanel completely and hit workers directly
-    if can_route and not worker_pool.local_is_healthy():
-        w_body = _try_workers()
-        if w_body is not None:
-            return w_body
-        response.set_header("X-Served-By", "none")
-        return json_response({"error": "cPanel is in cooldown and all worker nodes are offline or in cooldown; retry later"}, 502)
+        ms = round((_time.perf_counter() - t0) * 1000)
+        store_in_cache = True
+        if isinstance(result, DontCache):
+            result = result.data
+            store_in_cache = False
+        if paginated:
+            result = paginate(result, request.path, raw)
+        body = json_response(result)
 
-    try:
-        cache.set_bypass(bypass_cache)
-        result = impl(**data)
-    except ValueError as e:
-        return json_response({"error": str(e)}, 400)
-    except BadRequest as e:
-        return json_response({"error": f"amazon rejected the request: {e}"}, 400)
-    except NotFound as e:
-        return json_response({"error": str(e) or "not found"}, 404)
-    except (Blocked, UpstreamError) as e:
-        if can_route:
-            worker_pool.mark_local_blocked(str(e) or type(e).__name__)
-            w_body = _try_workers()
-            if w_body is not None:
-                return w_body
-        msg = f"amazon blocked the request, retry later: {e}" if isinstance(e, Blocked) else f"amazon request failed: {e}"
-        return json_response({"error": msg}, 502)
-    except Exception as e:
-        return json_response({"error": f"{type(e).__name__}: {e}"}, 500)
-    finally:
-        cache.set_bypass(False)
+        if can_route and worker_pool.looks_all_blocked(200, body):
+            return ("blocked_body", body)
 
-    store_in_cache = True
-    if isinstance(result, DontCache):       # an answer not worth caching
-        result = result.data
-        store_in_cache = False
-    if paginated:
-        result = paginate(result, request.path, raw)
-    body = json_response(result)
+        return ("ok", body, store_in_cache, ms)
 
-    # Detect bulk/price-stock 200 responses where every item got an Amazon block
-    if can_route and worker_pool.looks_all_blocked(200, body):
-        worker_pool.mark_local_blocked("Amazon block in bulk response")
-        w_body = _try_workers()
-        if w_body is not None:
-            return w_body
+    # Single-server mode or worker receiving forwarded hop -> run locally directly
+    if not can_route:
+        res = _run_local()
+        if res[0] == "client_error":
+            return res[1]
+        if res[0] == "blocked":
+            _, err_msg, is_blk = res
+            msg = f"amazon blocked the request, retry later: {err_msg}" if is_blk else f"amazon request failed: {err_msg}"
+            return json_response({"error": msg}, 502)
+        _, body, store_in_cache, _ms = res
         response.set_header("X-Cache", "MISS")
         response.set_header("X-Served-By", "local")
+        if store_in_cache and ttl > 0:
+            cache.set(cache_key, body, ttl)
         return body
 
-    if can_route:
-        worker_pool.mark_local_ok()
-    response.set_header("X-Cache", "MISS")
-    response.set_header("X-Served-By", "local")
-    if store_in_cache and ttl > 0:
-        cache.set(cache_key, body, ttl)
-    return body
+    # Multi-node fastest-healthy-first routing (skips offline & cooldown servers completely)
+    order = worker_pool.best_route_order()
+    last_error = "all servers are offline or in cooldown; retry later"
+    for target in order:
+        if target == "local":
+            res = _run_local()
+            if res[0] == "client_error":
+                return res[1]
+            if res[0] == "blocked":
+                _, err_msg, _is_blk = res
+                worker_pool.mark_local_blocked(err_msg)
+                last_error = err_msg
+                continue
+            if res[0] == "blocked_body":
+                worker_pool.mark_local_blocked("Amazon block in bulk response")
+                last_error = "Amazon block in bulk response"
+                continue
+            _, body, store_in_cache, ms = res
+            worker_pool.mark_local_ok(ms)
+            response.set_header("X-Cache", "MISS")
+            response.set_header("X-Served-By", "local")
+            if store_in_cache and ttl > 0:
+                cache.set(cache_key, body, ttl)
+            return body
+        else:
+            forwarded = worker_pool.forward_one(target, request.path, request.query_string)
+            if forwarded is not None:
+                f_status, f_body, served_by = forwarded
+                response.status = f_status
+                response.content_type = "application/json"
+                response.set_header("X-Cache", "MISS")
+                response.set_header("X-Served-By", served_by)
+                if f_status == 200 and ttl > 0:
+                    cache.set(cache_key, f_body, ttl)
+                return f_body
+
+    response.set_header("X-Served-By", "none")
+    return json_response({"error": last_error}, 502)
 
 
 ENDPOINTS = [
@@ -266,6 +285,15 @@ def _probe_amazon_egress(asin, proxy_url=None):
             sess.close()
         except Exception:
             pass
+
+
+@route("/health/check-all", method="GET")
+def health_check_all():
+    """Pre-check Amazon reachability + speed across cPanel (local) and all worker nodes.
+    Call via cPanel Cron every 15 min (or click 'Run Full Amazon Check' in /docs)
+    to keep speed rankings fresh and put blocked servers in cooldown proactively."""
+    asin = (query_dict().get("product") or "").strip().upper() or None
+    return json_response(worker_pool.check_all_amazon(asin=asin))
 
 
 @route("/health/test-node", method="GET")

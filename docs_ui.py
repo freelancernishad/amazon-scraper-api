@@ -1067,13 +1067,14 @@ async function loadClusterStatus() {
     cards.push({
       target: "direct",
       btnLabel: "Test Direct IP",
-      label: "cPanel Direct IP (No Proxy)",
+      label: "cPanel / Main Server",
       state: local.state || "healthy",
+      rank: local.priority_rank || null,
       cd: local.cooldown_remaining_s || 0,
       meta: [
-        local.proxy_configured ? `Active egress: ${proxies.length} Proxy` : "Active egress: Direct",
-        `OK: ${local.ok || 0}`,
-        `Fail: ${local.fail || 0}`,
+        local.proxy_configured ? `Egress: ${proxies.length} Proxy` : "Egress: Direct IP",
+        local.amazon_latency_ms ? `Amazon: ${local.amazon_latency_ms}ms` : "Amazon: not tested",
+        `OK: ${local.ok || 0} / Fail: ${local.fail || 0}`,
       ],
       err: local.last_error,
     });
@@ -1085,6 +1086,7 @@ async function loadClusterStatus() {
         btnLabel: "Test Proxy",
         label: p.label,
         state: "healthy",
+        rank: null,
         cd: 0,
         meta: ["cPanel Egress Proxy"],
         err: null,
@@ -1098,31 +1100,37 @@ async function loadClusterStatus() {
         btnLabel: "Test Node",
         label: n.url.replace(/^https?:\/\//, ""),
         state: n.state || "offline",
+        rank: n.priority_rank || null,
         cd: n.cooldown_remaining_s || 0,
         meta: [
-          n.latency_ms !== null && n.latency_ms !== undefined ? `Ping: ${n.latency_ms}ms` : "No ping",
-          `OK: ${n.ok || 0}`,
-          `Fail: ${n.fail || 0}`,
+          n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : (n.latency_ms ? `Ping: ${n.latency_ms}ms` : "No ping"),
+          `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
         ],
         err: n.last_error,
       });
     }
 
+    const lastChk = w.last_amazon_check_ago_s !== null && w.last_amazon_check_ago_s !== undefined
+      ? `last check ${Math.round(w.last_amazon_check_ago_s)}s ago`
+      : "not yet checked";
     const summaryTxt = w.enabled
-      ? `${w.online_count || 0}/${w.total_count || 0} workers online · cPanel-first (${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / ${Math.round((w.worker_cooldown_seconds || 300) / 60)}m cooldown)`
-      : `Single-server mode (no WORKER_NODES configured)`;
+      ? `${w.online_count || 0}/${w.total_count || 0} workers online · fastest-healthy-first · ${lastChk}`
+      : `Single-server mode · ${lastChk}`;
 
     panel.innerHTML = `
       <section class="cluster-card">
         <div class="card-head">
           <h2>Server &amp; Worker Nodes Status <span style="font-weight: 400; color: var(--muted); font-size: 12px; margin-left: 8px;">${escHtml(summaryTxt)}</span></h2>
-          <button type="button" id="refresh-cluster-btn">Refresh Status</button>
+          <div class="btn-row">
+            <button type="button" id="check-all-btn" class="primary" style="padding: 6px 12px; font-size: 12px;">Run Full Amazon Check</button>
+            <button type="button" id="refresh-cluster-btn">Refresh Status</button>
+          </div>
         </div>
         <div class="node-grid">
           ${cards.map((c, idx) => `
             <div class="node-box">
               <div class="node-top">
-                <span class="node-name">${escHtml(c.label)}</span>
+                <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
                 ${stateBadge(c.state, c.cd)}
               </div>
               <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
@@ -1138,6 +1146,16 @@ async function loadClusterStatus() {
     `;
 
     document.getElementById("refresh-cluster-btn").onclick = loadClusterStatus;
+    document.getElementById("check-all-btn").onclick = async (e) => {
+      const b = e.target;
+      b.disabled = true;
+      b.textContent = "Checking all servers…";
+      try {
+        await fetch("/health/check-all");
+      } finally {
+        await loadClusterStatus();
+      }
+    };
     panel.querySelectorAll(".test-node-btn").forEach((btn) => {
       const idx = Number(btn.getAttribute("data-idx"));
       const card = cards[idx];
