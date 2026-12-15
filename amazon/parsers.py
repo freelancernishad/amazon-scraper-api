@@ -693,8 +693,8 @@ def _largest(sizes):
 
 def _twister_entries(html_text):
     """The variation widget's colorImages JSON ({colour name: [entries]};
-    {} on products without colour/style variations): the group of the colour
-    on the page, else every group."""
+    {} on products without colour/style variations): ONLY the initial/landing
+    variant's group — never dump other colors/flavors into this ASIN's gallery."""
     color_images = json_after(html_text, '"colorImages"')
     if not isinstance(color_images, dict) or not color_images:
         return []
@@ -708,7 +708,29 @@ def _twister_entries(html_text):
             pass
         if color_images.get(landing):
             return color_images[landing]
-    return [entry for group in color_images.values() for entry in group or []]
+    if len(color_images) == 1:
+        return next(iter(color_images.values())) or []
+    return []
+
+
+def _alt_image_entries(doc):
+    """Fallback: read the current ASIN's own #altImages thumbnail strip and
+    upgrade each thumbnail URL to full hi-res (skipping video/360 overlays)."""
+    if doc is None:
+        return []
+    entries = []
+    for li in doc.select("#altImages li.imageThumbnail, #altImages li.item"):
+        cls = " ".join(li.get("class") or []).lower()
+        if "video" in cls or "360" in cls:
+            continue
+        img = first(li, "img")
+        src = attr(img, "src") if img is not None else None
+        if not src or "images/I/" not in src or "play-icon" in src or "transparent-pixel" in src:
+            continue
+        hi = full_image(src)
+        if hi:
+            entries.append({"hiRes": hi, "large": hi, "thumb": src, "variant": None})
+    return entries
 
 
 def _main_image_tag(html_text):
@@ -731,11 +753,14 @@ def _main_image_tag(html_text):
     return {"hiRes": link, "large": value("src") or link, "thumb": None, "variant": "MAIN"} if link else None
 
 
-def _images(html_text):
+def _images(html_text, doc=None):
     """The product's pictures, best quality first, each once: the image
     block's gallery (every marketplace), else the variation widget's
-    colorImages, else the main <img> alone."""
-    entries = _gallery_entries(html_text) or _twister_entries(html_text)
+    landing colorImages, plus #altImages DOM strip if <=1 image was found,
+    else the main <img> alone."""
+    entries = list(_gallery_entries(html_text) or _twister_entries(html_text) or [])
+    if len(entries) <= 1 and doc is not None:
+        entries.extend(_alt_image_entries(doc))
     if not entries:
         entries = [e for e in [_main_image_tag(html_text)] if e]
     images = []
@@ -923,7 +948,12 @@ def _availability(doc):
     in_stock = None
     if any(k in low for k in ("in stock", "only", "usually ships", "available", "verfügbar", "en stock", "disponible")):
         in_stock = True
-    if any(k in low for k in ("unavailable", "out of stock", "not available", "nicht verfügbar", "indisponible")):
+    if any(k in low for k in (
+        "unavailable", "out of stock", "not available", "temporarily out",
+        "nicht verfügbar", "indisponible", "backorder", "back-order", "pre-order",
+    )):
+        in_stock = False
+    if re.search(r"usually ships within\s+\d+\s*(?:to\s+\d+\s*)?(?:week|month)", low):
         in_stock = False
     left = re.search(r"only\s+(\d+)\s+left", low)
     return {"text": status, "is_in_stock": in_stock, "quantity_left": to_int(left.group(1)) if left else None}
@@ -1117,7 +1147,7 @@ def product_page(html_text, site):
         "aplus_description": aplus_clean,
         "details": details or None,
         "identifiers": identifiers or None,
-        "images": _images(html_text),
+        "images": _images(html_text, doc),
         "videos": videos,
         "videos_count": to_int(first_text(doc, "#videoCount")) or (len(videos) or None),
         "variations": _variations(html_text, site),

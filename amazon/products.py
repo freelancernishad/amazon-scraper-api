@@ -180,17 +180,38 @@ def _summary_cache_key(asin, country, language, postal_code):
 
 
 def _extract_physical_specs(data):
-    """Extract physical `weight` and `dimensions` from parsed `details` / `overview`."""
+    """Extract physical `weight` and `dimensions` from parsed `details` / `overview`.
+    Prioritizes Package/Shipping Weight over Item Weight (which on multi-pack food/treats
+    is often a single unit/serving like '1.21 ounces' instead of the full package)."""
+    import re
     det = data.get("details") or {}
     ov = data.get("overview") or {}
+
+    def _weight_in_dims(val):
+        if not val or ";" not in str(val):
+            return None
+        tail = str(val).split(";")[-1].strip()
+        return tail if re.search(r"\d", tail) else None
+
     weight = None
-    for k in ("item_weight", "net_weight", "shipping_weight", "package_weight", "weight"):
+    for k in ("package_weight", "item_package_weight", "shipping_weight", "gross_weight"):
         v = det.get(k) or ov.get(k)
         if v:
             weight = v
             break
+    if not weight:
+        weight = _weight_in_dims(det.get("package_dimensions") or ov.get("package_dimensions"))
+    if not weight:
+        for k in ("item_weight", "net_weight", "weight"):
+            v = det.get(k) or ov.get(k)
+            if v:
+                weight = v
+                break
+    if not weight:
+        weight = _weight_in_dims(det.get("product_dimensions") or ov.get("product_dimensions"))
+
     dimensions = None
-    for k in ("product_dimensions", "item_dimensions_lxwxh", "item_dimensions", "package_dimensions", "dimensions"):
+    for k in ("package_dimensions", "product_dimensions", "item_dimensions_lxwxh", "item_dimensions", "dimensions"):
         v = det.get(k) or ov.get(k)
         if v:
             dimensions = v
@@ -198,10 +219,38 @@ def _extract_physical_specs(data):
     return weight, dimensions
 
 
-def _variant_payload(v_data, has_buybox_price):
+def _empty_variant_payload(error=None, asin_mismatch=False):
+    out = {
+        "title": None,
+        "description": None,
+        "bullets": [],
+        "aplus_description": None,
+        "price": None,
+        "list_price": None,
+        "has_buybox": False,
+        "available": False,
+        "is_in_stock": None,
+        "availability": None,
+        "image": None,
+        "images": [],
+        "rating": None,
+        "review_count": None,
+        "rating_scope": None,
+        "weight": None,
+        "dimensions": None,
+        "price_fetched": False,
+    }
+    if asin_mismatch:
+        out["asin_mismatch"] = True
+    if error:
+        out["error"] = error
+    return out
+
+
+def _variant_payload(v_data, has_buybox_price, parent_review_count=None, has_parent_family=False):
     """Build rich per-variant payload (description, bullets, separate aplus_description,
     price, list_price, has_buybox, available, gallery images, rating, review_count,
-    weight, dimensions, and Amazon's actual variant title)."""
+    rating_scope, weight, dimensions, and Amazon's actual variant title)."""
     v_imgs = [img["link"] for img in (v_data.get("images") or []) if isinstance(img, dict) and img.get("link")]
     v_avail = v_data.get("availability") or {}
     v_price = v_data.get("price") or {}
@@ -209,6 +258,14 @@ def _variant_payload(v_data, has_buybox_price):
     v_bullets = v_data.get("bullets") or []
     v_desc = v_data.get("description") or ("\n".join(v_bullets) if v_bullets else None)
     weight, dimensions = _extract_physical_specs(v_data)
+    r_avg = v_rating.get("average")
+    r_cnt = v_rating.get("count")
+    if r_avg is None and r_cnt is None:
+        r_scope = None
+    elif has_parent_family and parent_review_count is not None and r_cnt == parent_review_count:
+        r_scope = "parent"
+    else:
+        r_scope = "variant"
     return {
         "title": v_data.get("title"),
         "description": v_desc,
@@ -222,8 +279,9 @@ def _variant_payload(v_data, has_buybox_price):
         "availability": v_data.get("availability"),
         "image": v_imgs[0] if v_imgs else None,
         "images": v_imgs,
-        "rating": v_rating.get("average"),
-        "review_count": v_rating.get("count"),
+        "rating": r_avg,
+        "review_count": r_cnt,
+        "rating_scope": r_scope,
         "weight": weight,
         "dimensions": dimensions,
         "price_fetched": True,
@@ -380,6 +438,8 @@ def full_details(product, country=None, language=None, postal_code=None,
     variations_block = data.get("variations")
     if include_variation_prices and variations_block and variations_block.get("products"):
         v_products = variations_block["products"]
+        parent_rev_cnt = (data.get("rating") or {}).get("count")
+        has_parent_family = bool(variations_block.get("parent_asin")) and len(v_products) > 1
 
         other_asins = [
             v["asin"] for v in v_products
@@ -388,40 +448,36 @@ def full_details(product, country=None, language=None, postal_code=None,
 
         def _fetch_variant(v_asin):
             v_data = _single_details(v_asin, site, locale, country, language, postal_code)
+            returned_asin = (v_data.get("asin") or "").upper()
+            if returned_asin and returned_asin != v_asin.upper():
+                # Amazon redirected /dp/<child> to parent/sibling ASIN — NEVER copy wrong bullets/images/price
+                return _empty_variant_payload(
+                    error=f"Amazon redirected {v_asin} to {returned_asin}",
+                    asin_mismatch=True,
+                )
             has_v_bb = bool(v_data.get("has_buybox")) if "has_buybox" in v_data else bool(
                 v_data.get("buybox") and (v_data.get("price") or {}).get("amount") is not None
             )
-            return _variant_payload(v_data, has_v_bb)
+            return _variant_payload(
+                v_data, has_v_bb,
+                parent_review_count=parent_rev_cnt,
+                has_parent_family=has_parent_family,
+            )
 
         fetched_map = {}
         if other_asins:
             v_results = fan_out(_fetch_variant, other_asins, workers=min(10, len(other_asins)))
             for v_asin, res in zip(other_asins, v_results):
                 if isinstance(res, Exception):
-                    fetched_map[v_asin] = {
-                        "title": None,
-                        "description": None,
-                        "bullets": [],
-                        "aplus_description": None,
-                        "price": None,
-                        "list_price": None,
-                        "has_buybox": False,
-                        "available": False,
-                        "is_in_stock": None,
-                        "availability": None,
-                        "image": None,
-                        "images": [],
-                        "rating": None,
-                        "review_count": None,
-                        "weight": None,
-                        "dimensions": None,
-                        "price_fetched": False,
-                        "error": str(res) or type(res).__name__,
-                    }
+                    fetched_map[v_asin] = _empty_variant_payload(error=str(res) or type(res).__name__)
                 else:
                     fetched_map[v_asin] = res
 
-        current_payload = _variant_payload(data, has_buybox_price)
+        current_payload = _variant_payload(
+            data, has_buybox_price,
+            parent_review_count=parent_rev_cnt,
+            has_parent_family=has_parent_family,
+        )
         for v in v_products:
             v_asin = v.get("asin")
             if v_asin == asin:
@@ -429,22 +485,8 @@ def full_details(product, country=None, language=None, postal_code=None,
             elif v_asin in fetched_map:
                 v.update(fetched_map[v_asin])
             else:
-                v.setdefault("title", None)
-                v.setdefault("description", None)
-                v.setdefault("bullets", [])
-                v.setdefault("aplus_description", None)
-                v.setdefault("price", None)
-                v.setdefault("list_price", None)
-                v.setdefault("has_buybox", False)
-                v.setdefault("available", False)
-                v.setdefault("is_in_stock", None)
-                v.setdefault("availability", None)
-                v.setdefault("image", None)
-                v.setdefault("images", [])
-                v.setdefault("rating", None)
-                v.setdefault("review_count", None)
-                v.setdefault("weight", None)
-                v.setdefault("dimensions", None)
+                for k, dv in _empty_variant_payload().items():
+                    v.setdefault(k, dv)
                 v["price_fetched"] = False
 
         variations_block["prices_fetched_count"] = sum(1 for v in v_products if v.get("price_fetched"))
