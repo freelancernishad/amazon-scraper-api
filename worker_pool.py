@@ -275,90 +275,111 @@ def probe_all(force=False):
             _save_state_locked()
 
 
-def probe_local_amazon(asin=None):
-    """Lightweight (~40 KB) Amazon check on local cPanel (using configured AMAZON_PROXY if set)."""
+def probe_local_amazon(asin=None, attempts=2):
+    """Lightweight (~40 KB) Amazon check on local cPanel (using configured AMAZON_PROXY if set).
+    Retries up to `attempts` times (fresh session / rotating proxy IP each try) before storing
+    a COOLDOWN status in SQLite, so a single slow rotating IP never causes a false cooldown."""
     from amazon import fetch as amz_fetch, sites
 
     asin = (asin or AMAZON_CHECK_ASIN).upper()
     site = sites.site("US")
-    proxy_url = config.next_amazon_proxy()
-    t0 = time.perf_counter()
-    sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=15, use_thread_local_curl=False)
-    try:
-        if proxy_url:
-            sess.proxies = {"http": proxy_url, "https": proxy_url}
-        sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
-        sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
-        headers = {
-            **amz_fetch.AJAX_HEADERS,
-            **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
-            "accept-language": sites.accept_language(site["language"]),
-            "referer": f"{site['base']}/dp/{asin}",
-        }
-        resp = sess.get(
-            f"{site['base']}/gp/product/ajax/aodAjaxMain",
-            params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
-            headers=headers,
-        )
-        ms = round((time.perf_counter() - t0) * 1000)
-        reason = amz_fetch._blocked_reason(resp)
-        if reason:
-            mark_local_blocked(f"Amazon blocked: {reason}")
-            return {"target": "local", "ok": False, "latency_ms": ms, "error": f"Amazon blocked: {reason}"}
-        if resp.status_code != 200:
-            mark_local_blocked(f"HTTP {resp.status_code}")
-            return {"target": "local", "ok": False, "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
-        mark_local_ok(ms)
-        return {"target": "local", "ok": True, "latency_ms": ms, "error": None}
-    except Exception as e:
-        ms = round((time.perf_counter() - t0) * 1000)
-        err = f"{type(e).__name__}: {e}"
-        mark_local_blocked(err)
-        return {"target": "local", "ok": False, "latency_ms": ms, "error": err}
-    finally:
+    last_err = "Unknown error"
+    last_ms = 0
+    for attempt in range(1, max(1, attempts) + 1):
+        proxy_url = config.next_amazon_proxy()
+        t0 = time.perf_counter()
+        sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=12, use_thread_local_curl=False)
         try:
-            sess.close()
-        except Exception:
-            pass
+            if proxy_url:
+                sess.proxies = {"http": proxy_url, "https": proxy_url}
+            sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
+            sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
+            headers = {
+                **amz_fetch.AJAX_HEADERS,
+                **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
+                "accept-language": sites.accept_language(site["language"]),
+                "referer": f"{site['base']}/dp/{asin}",
+            }
+            resp = sess.get(
+                f"{site['base']}/gp/product/ajax/aodAjaxMain",
+                params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
+                headers=headers,
+            )
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            reason = amz_fetch._blocked_reason(resp)
+            if reason:
+                last_err = f"Amazon blocked: {reason}"
+                continue
+            if resp.status_code != 200:
+                last_err = f"HTTP {resp.status_code}"
+                continue
+            mark_local_ok(last_ms)
+            return {"target": "local", "ok": True, "latency_ms": last_ms, "attempts": attempt, "error": None}
+        except Exception as e:
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            last_err = f"{type(e).__name__}: {e}"
+        finally:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    mark_local_blocked(last_err)
+    return {"target": "local", "ok": False, "latency_ms": last_ms, "attempts": attempts, "error": last_err}
 
 
-def _probe_worker_amazon(url, asin=None):
-    """Lightweight Amazon check on a worker node (tests both online status & Amazon speed)."""
+def _probe_worker_amazon(url, asin=None, attempts=2):
+    """Lightweight Amazon check on a worker node (tests both online status & Amazon speed).
+    Retries up to `attempts` times before storing OFFLINE/COOLDOWN in SQLite."""
     asin = (asin or AMAZON_CHECK_ASIN).upper()
-    t0 = time.perf_counter()
-    try:
-        resp = _http_session().get(
-            f"{url}/products/price-stock?products={asin}&country=US&fresh=true",
-            headers={ROUTER_HOP_HEADER: "1", "Accept": "application/json", "User-Agent": "AmazonScraper-Check/1.0"},
-            timeout=20,
-        )
-        ms = round((time.perf_counter() - t0) * 1000)
-        status = resp.status_code
-        body = resp.text or ""
-    except Exception as e:
-        ms = round((time.perf_counter() - t0) * 1000)
-        err = f"{type(e).__name__}: {e}"
-        _mark_offline(url, err)
-        return {"target": url, "ok": False, "state": "offline", "latency_ms": ms, "error": err}
+    last_state = "offline"
+    last_err = "Unknown error"
+    last_ms = 0
+    for attempt in range(1, max(1, attempts) + 1):
+        t0 = time.perf_counter()
+        try:
+            resp = _http_session().get(
+                f"{url}/products/price-stock?products={asin}&country=US&fresh=true",
+                headers={ROUTER_HOP_HEADER: "1", "Accept": "application/json", "User-Agent": "AmazonScraper-Check/1.0"},
+                timeout=18,
+            )
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            status = resp.status_code
+            body = resp.text or ""
+        except Exception as e:
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            last_state = "offline"
+            last_err = f"{type(e).__name__}: {e}"
+            continue
 
-    if status in _OFFLINE_HTTP_CODES:
-        _mark_offline(url, f"HTTP {status} (offline/tunnel down)")
-        return {"target": url, "ok": False, "state": "offline", "latency_ms": ms, "error": f"HTTP {status}"}
-    if status >= 500 or looks_all_blocked(status, body):
-        _mark_blocked(url, f"Amazon block (HTTP {status})")
-        return {"target": url, "ok": False, "state": "cooldown", "latency_ms": ms, "error": f"Amazon block (HTTP {status})"}
-    if status != 200:
-        _mark_blocked(url, f"HTTP {status}")
-        return {"target": url, "ok": False, "state": "cooldown", "latency_ms": ms, "error": f"HTTP {status}"}
+        if status in _OFFLINE_HTTP_CODES:
+            last_state = "offline"
+            last_err = f"HTTP {status} (offline/tunnel down)"
+            continue
+        if status >= 500 or looks_all_blocked(status, body):
+            last_state = "cooldown"
+            last_err = f"Amazon block (HTTP {status})"
+            continue
+        if status != 200:
+            last_state = "cooldown"
+            last_err = f"HTTP {status}"
+            continue
 
-    _mark_ok(url, ms)
-    with _lock:
-        _node_stats(url)["latency_ms"] = _node_stats(url)["latency_ms"] or ms
-    return {"target": url, "ok": True, "state": "healthy", "latency_ms": ms, "error": None}
+        _mark_ok(url, last_ms)
+        with _lock:
+            _node_stats(url)["latency_ms"] = _node_stats(url)["latency_ms"] or last_ms
+        return {"target": url, "ok": True, "state": "healthy", "latency_ms": last_ms, "attempts": attempt, "error": None}
+
+    if last_state == "offline":
+        _mark_offline(url, last_err)
+    else:
+        _mark_blocked(url, last_err)
+    return {"target": url, "ok": False, "state": last_state, "latency_ms": last_ms, "attempts": attempts, "error": last_err}
 
 
-def probe_proxy_amazon(idx, asin=None):
-    """Test a specific configured proxy index against Amazon and update its real status."""
+def probe_proxy_amazon(idx, asin=None, attempts=2):
+    """Test a specific configured proxy index against Amazon up to `attempts` times
+    (fresh session each try so rotating proxies get a new IP) before storing status in DB."""
     from amazon import fetch as amz_fetch, sites
 
     if idx < 0 or idx >= len(config.AMAZON_PROXIES):
@@ -366,43 +387,54 @@ def probe_proxy_amazon(idx, asin=None):
     proxy_url = config.AMAZON_PROXIES[idx]
     asin = (asin or AMAZON_CHECK_ASIN).upper()
     site = sites.site("US")
-    t0 = time.perf_counter()
-    sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=15, use_thread_local_curl=False)
-    try:
-        sess.proxies = {"http": proxy_url, "https": proxy_url}
-        sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
-        sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
-        headers = {
-            **amz_fetch.AJAX_HEADERS,
-            **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
-            "accept-language": sites.accept_language(site["language"]),
-            "referer": f"{site['base']}/dp/{asin}",
-        }
-        resp = sess.get(
-            f"{site['base']}/gp/product/ajax/aodAjaxMain",
-            params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
-            headers=headers,
-        )
-        ms = round((time.perf_counter() - t0) * 1000)
-        reason = amz_fetch._blocked_reason(resp)
-        if reason:
-            config.mark_proxy_blocked(proxy_url, f"Amazon blocked: {reason}")
-            return {"target": f"proxy:{idx}", "ok": False, "state": "cooldown", "latency_ms": ms, "error": f"Amazon blocked: {reason}"}
-        if resp.status_code != 200:
-            config.mark_proxy_offline(proxy_url, f"HTTP {resp.status_code}")
-            return {"target": f"proxy:{idx}", "ok": False, "state": "offline", "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
-        config.mark_proxy_ok(proxy_url, ms)
-        return {"target": f"proxy:{idx}", "ok": True, "state": "healthy", "latency_ms": ms, "error": None}
-    except Exception as e:
-        ms = round((time.perf_counter() - t0) * 1000)
-        err = f"{type(e).__name__}: {e}"
-        config.mark_proxy_offline(proxy_url, err)
-        return {"target": f"proxy:{idx}", "ok": False, "state": "offline", "latency_ms": ms, "error": err}
-    finally:
+    last_state = "offline"
+    last_err = "Unknown error"
+    last_ms = 0
+    for attempt in range(1, max(1, attempts) + 1):
+        t0 = time.perf_counter()
+        sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=12, use_thread_local_curl=False)
         try:
-            sess.close()
-        except Exception:
-            pass
+            sess.proxies = {"http": proxy_url, "https": proxy_url}
+            sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
+            sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
+            headers = {
+                **amz_fetch.AJAX_HEADERS,
+                **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
+                "accept-language": sites.accept_language(site["language"]),
+                "referer": f"{site['base']}/dp/{asin}",
+            }
+            resp = sess.get(
+                f"{site['base']}/gp/product/ajax/aodAjaxMain",
+                params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
+                headers=headers,
+            )
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            reason = amz_fetch._blocked_reason(resp)
+            if reason:
+                last_state = "cooldown"
+                last_err = f"Amazon blocked: {reason}"
+                continue
+            if resp.status_code != 200:
+                last_state = "offline"
+                last_err = f"HTTP {resp.status_code}"
+                continue
+            config.mark_proxy_ok(proxy_url, last_ms)
+            return {"target": f"proxy:{idx}", "ok": True, "state": "healthy", "latency_ms": last_ms, "attempts": attempt, "error": None}
+        except Exception as e:
+            last_ms = round((time.perf_counter() - t0) * 1000)
+            last_state = "offline"
+            last_err = f"{type(e).__name__}: {e}"
+        finally:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
+    if last_state == "cooldown":
+        config.mark_proxy_blocked(proxy_url, last_err)
+    else:
+        config.mark_proxy_offline(proxy_url, last_err)
+    return {"target": f"proxy:{idx}", "ok": False, "state": last_state, "latency_ms": last_ms, "attempts": attempts, "error": last_err}
 
 
 def check_all_amazon(asin=None):

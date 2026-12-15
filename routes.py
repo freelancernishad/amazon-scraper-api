@@ -276,63 +276,71 @@ def health():
     })
 
 
-def _probe_amazon_egress(asin, proxy_url=None):
-    """Thread-safe one-off live Amazon price-stock test using either Direct IP
-    (proxy_url=None) or a specific proxy URL, without mutating global config."""
+def _probe_amazon_egress(asin, proxy_url=None, attempts=2):
+    """Thread-safe live Amazon price-stock test using either Direct IP (proxy_url=None)
+    or a specific proxy URL. Retries up to `attempts` times (fresh session / rotating IP
+    each try) before returning failure so one slow/blocked rotating IP doesn't mark it down."""
     import time
     from curl_cffi import requests as curl_requests
     from amazon import fetch as amz_fetch, parsers as P, sites
 
     site = sites.site("US")
-    t0 = time.perf_counter()
-    sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=20, use_thread_local_curl=False)
-    try:
-        if proxy_url:
-            sess.proxies = {"http": proxy_url, "https": proxy_url}
-        sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
-        sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
-        headers = {
-            **amz_fetch.AJAX_HEADERS,
-            **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
-            "accept-language": sites.accept_language(site["language"]),
-            "referer": f"{site['base']}/dp/{asin}",
-        }
-        resp = sess.get(
-            f"{site['base']}/gp/product/ajax/aodAjaxMain",
-            params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
-            headers=headers,
-        )
-        ms = round((time.perf_counter() - t0) * 1000)
-        reason = amz_fetch._blocked_reason(resp)
-        if reason:
-            return {"ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"Amazon blocked: {reason}"}
-        if resp.status_code != 200:
-            return {"ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"HTTP {resp.status_code}"}
-        parsed = P.offers_page(resp.text or "", site)
-        offers_rows = parsed.get("offers") or []
-        priced = [o for o in offers_rows if (o.get("price") or {}).get("amount") is not None]
-        pinned = next((o for o in priced if o.get("is_pinned")), None)
-        primary = pinned or (priced[0] if priced else None)
-        return {
-            "ok": True,
-            "status": 200,
-            "latency_ms": ms,
-            "asin": asin,
-            "price": primary["price"]["amount"] if primary else None,
-            "stock": "In Stock" if primary else "Out of Stock",
-            "error": None,
-        }
-    except Exception as e:
-        return {
-            "ok": False,
-            "latency_ms": round((time.perf_counter() - t0) * 1000),
-            "error": f"{type(e).__name__}: {e}",
-        }
-    finally:
+    last_res = {"ok": False, "latency_ms": 0, "error": "Unknown error"}
+    for attempt in range(1, max(1, attempts) + 1):
+        t0 = time.perf_counter()
+        sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=12, use_thread_local_curl=False)
         try:
-            sess.close()
-        except Exception:
-            pass
+            if proxy_url:
+                sess.proxies = {"http": proxy_url, "https": proxy_url}
+            sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
+            sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
+            headers = {
+                **amz_fetch.AJAX_HEADERS,
+                **amz_fetch.USER_AGENTS.get(site["fingerprint"], {}),
+                "accept-language": sites.accept_language(site["language"]),
+                "referer": f"{site['base']}/dp/{asin}",
+            }
+            resp = sess.get(
+                f"{site['base']}/gp/product/ajax/aodAjaxMain",
+                params={"asin": asin, "pc": "dp", "experienceId": "aodAjaxMain"},
+                headers=headers,
+            )
+            ms = round((time.perf_counter() - t0) * 1000)
+            reason = amz_fetch._blocked_reason(resp)
+            if reason:
+                last_res = {"ok": False, "status": resp.status_code, "latency_ms": ms, "attempts": attempt, "error": f"Amazon blocked: {reason}"}
+                continue
+            if resp.status_code != 200:
+                last_res = {"ok": False, "status": resp.status_code, "latency_ms": ms, "attempts": attempt, "error": f"HTTP {resp.status_code}"}
+                continue
+            parsed = P.offers_page(resp.text or "", site)
+            offers_rows = parsed.get("offers") or []
+            priced = [o for o in offers_rows if (o.get("price") or {}).get("amount") is not None]
+            pinned = next((o for o in priced if o.get("is_pinned")), None)
+            primary = pinned or (priced[0] if priced else None)
+            return {
+                "ok": True,
+                "status": 200,
+                "latency_ms": ms,
+                "attempts": attempt,
+                "asin": asin,
+                "price": primary["price"]["amount"] if primary else None,
+                "stock": "In Stock" if primary else "Out of Stock",
+                "error": None,
+            }
+        except Exception as e:
+            last_res = {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000),
+                "attempts": attempt,
+                "error": f"{type(e).__name__}: {e}",
+            }
+        finally:
+            try:
+                sess.close()
+            except Exception:
+                pass
+    return last_res
 
 
 @route("/health/overview", method="GET")
@@ -402,44 +410,58 @@ def test_node():
     if target not in worker_pool.NODES:
         return json_response({"target": target, "ok": False, "error": "Unknown node URL (not in WORKER_NODES)"}, 400)
 
-    try:
-        resp = worker_pool._http_session().get(
-            f"{target}/products/price-stock?products={asin}&country=US&fresh=true",
-            headers={worker_pool.ROUTER_HOP_HEADER: "1", "Accept": "application/json"},
-            timeout=25,
-        )
-        ms = round((time.perf_counter() - t0) * 1000)
-        if resp.status_code != 200:
-            if resp.status_code in worker_pool._OFFLINE_HTTP_CODES:
-                worker_pool._mark_offline(target, f"HTTP {resp.status_code}")
-            else:
-                worker_pool._mark_blocked(target, f"HTTP {resp.status_code}")
-            return json_response({"target": target, "ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"HTTP {resp.status_code}"})
-        data = json.loads(resp.text or "{}")
-        item = (data.get("products") or [{}])[0]
-        err = item.get("error")
-        if err:
-            worker_pool._mark_blocked(target, err)
-        else:
+    last_res = {"target": target, "ok": False, "latency_ms": 0, "attempts": 2, "error": "Unknown error"}
+    last_offline = True
+    for attempt in range(1, 3):
+        t_try = time.perf_counter()
+        try:
+            resp = worker_pool._http_session().get(
+                f"{target}/products/price-stock?products={asin}&country=US&fresh=true",
+                headers={worker_pool.ROUTER_HOP_HEADER: "1", "Accept": "application/json"},
+                timeout=18,
+            )
+            ms = round((time.perf_counter() - t_try) * 1000)
+            if resp.status_code != 200:
+                last_offline = resp.status_code in worker_pool._OFFLINE_HTTP_CODES
+                last_res = {"target": target, "ok": False, "status": resp.status_code, "latency_ms": ms, "attempts": attempt, "error": f"HTTP {resp.status_code}"}
+                continue
+            data = json.loads(resp.text or "{}")
+            item = (data.get("products") or [{}])[0]
+            err = item.get("error")
+            if err:
+                last_offline = False
+                last_res = {
+                    "target": target, "ok": False, "status": 200, "latency_ms": ms,
+                    "attempts": attempt, "asin": asin, "price": None, "stock": item.get("stock_status"), "error": err,
+                }
+                continue
             worker_pool._mark_ok(target, ms)
-        return json_response({
-            "target": target,
-            "ok": not bool(err),
-            "status": 200,
-            "latency_ms": ms,
-            "asin": asin,
-            "price": (item.get("price") or {}).get("amount"),
-            "stock": item.get("stock_status"),
-            "error": err,
-        })
-    except Exception as e:
-        worker_pool._mark_offline(target, f"{type(e).__name__}: {e}")
-        return json_response({
-            "target": target,
-            "ok": False,
-            "latency_ms": round((time.perf_counter() - t0) * 1000),
-            "error": f"{type(e).__name__}: {e}",
-        })
+            return json_response({
+                "target": target,
+                "ok": True,
+                "status": 200,
+                "latency_ms": ms,
+                "attempts": attempt,
+                "asin": asin,
+                "price": (item.get("price") or {}).get("amount"),
+                "stock": item.get("stock_status"),
+                "error": None,
+            })
+        except Exception as e:
+            last_offline = True
+            last_res = {
+                "target": target,
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t_try) * 1000),
+                "attempts": attempt,
+                "error": f"{type(e).__name__}: {e}",
+            }
+
+    if last_offline:
+        worker_pool._mark_offline(target, last_res.get("error") or "Offline")
+    else:
+        worker_pool._mark_blocked(target, last_res.get("error") or "Blocked")
+    return json_response(last_res)
 
 
 @route("/docs", method="GET")

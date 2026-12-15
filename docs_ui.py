@@ -1123,18 +1123,27 @@ async function testNodeTarget(target, btn, outEl, badgeEl, errEl) {
     if (data.ok) {
       outEl.style.color = "var(--green)";
       const priceTxt = data.price !== null && data.price !== undefined ? `$${data.price}` : "N/A";
-      outEl.textContent = `OK · ${priceTxt} · ${data.stock || "OK"} · ${data.latency_ms} ms`;
+      const tryTxt = data.attempts && data.attempts > 1 ? ` (try ${data.attempts}/2)` : "";
+      outEl.textContent = `OK · ${priceTxt} · ${data.stock || "OK"} · ${data.latency_ms} ms${tryTxt}`;
       if (badgeEl) badgeEl.innerHTML = stateBadge("healthy", 0);
       if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
     } else {
       outEl.style.color = "var(--red)";
       const errTxt = data.error || "Failed";
-      outEl.textContent = `ERR (${data.latency_ms || 0} ms): ${errTxt}`;
+      const tryTxt = data.attempts && data.attempts > 1 ? ` [${data.attempts} tries]` : "";
+      outEl.textContent = `ERR (${data.latency_ms || 0} ms${tryTxt}): ${errTxt}`;
       const isOff = /ConnectionError|timed out|HTTP 52|HTTP 530/i.test(errTxt);
       if (badgeEl) badgeEl.innerHTML = stateBadge(isOff ? "offline" : "cooldown", target === "direct" || target.startsWith("proxy:") ? 1800 : 900);
       if (errEl) { errEl.style.display = ""; errEl.textContent = errTxt; }
     }
-    fetch("/health").then((r) => r.json()).then((h) => updateSidebarBadges(h.workers)).catch(() => {});
+    fetch("/health").then((r) => r.json()).then((h) => {
+      updateSidebarBadges(h.workers);
+      const pxHead = document.getElementById("proxies-head");
+      if (pxHead && h.workers && h.workers.proxies) {
+        const px = h.workers.proxies;
+        pxHead.textContent = `Configured Proxies (${px.filter((p) => p.state === "healthy").length}/${px.length} Healthy)`;
+      }
+    }).catch(() => {});
   } catch (err) {
     outEl.style.color = "var(--red)";
     outEl.textContent = `ERR: ${err}`;
@@ -1362,7 +1371,7 @@ async function openServersView(silent = false) {
       rank: null,
       cd: p.cooldown_remaining_s || 0,
       meta: [
-        p.latency_ms ? `Amazon: ${p.latency_ms}ms` : "Not tested yet",
+        p.latency_ms ? `Amazon: ${p.latency_ms}ms` : (p.last_checked_at ? "Amazon: failed" : "Not tested yet"),
         `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
         p.last_checked_at ? `Checked: ${p.last_checked_at.slice(11)}` : "",
         p.offline_since ? `Down since: ${p.offline_since.slice(11)}` : "",
@@ -1422,7 +1431,7 @@ async function openServersView(silent = false) {
 
       <section class="cluster-card">
         <div class="card-head">
-          <h2>Configured Proxies (${proxyCards.filter((p) => p.state === "healthy").length}/${proxyCards.length} Healthy)</h2>
+          <h2 id="proxies-head">Configured Proxies (${proxyCards.filter((p) => p.state === "healthy").length}/${proxyCards.length} Healthy)</h2>
           <span style="font-size: 12px; color: var(--muted)">Offline &amp; blocked proxies are automatically skipped</span>
         </div>
         <div class="node-grid">
