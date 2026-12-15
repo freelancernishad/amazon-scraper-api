@@ -58,13 +58,18 @@ def _save_proxy_info():
 def _pinfo(url):
     return _proxy_info.setdefault(
         url,
-        {"state": "untested", "cooldown_until": 0.0, "latency_ms": None, "ok": 0, "fail": 0, "last_error": None},
+        {
+            "state": "untested", "cooldown_until": 0.0, "latency_ms": None,
+            "ok": 0, "fail": 0, "last_error": None,
+            "last_checked_at": None, "offline_since": None,
+        },
     )
 
 
 def mark_proxy_ok(url, latency_ms=None):
     if not url:
         return
+    now = time.time()
     with _proxy_lock:
         _load_proxy_info()
         st = _pinfo(url)
@@ -72,6 +77,8 @@ def mark_proxy_ok(url, latency_ms=None):
         st["cooldown_until"] = 0.0
         st["ok"] += 1
         st["last_error"] = None
+        st["last_checked_at"] = now
+        st["offline_since"] = None
         if latency_ms is not None:
             st["latency_ms"] = round(latency_ms)
         _save_proxy_info()
@@ -80,27 +87,35 @@ def mark_proxy_ok(url, latency_ms=None):
 def mark_proxy_offline(url, reason):
     if not url:
         return
+    now = time.time()
     with _proxy_lock:
         _load_proxy_info()
         st = _pinfo(url)
         st["state"] = "offline"
-        st["cooldown_until"] = time.time() + PROXY_COOLDOWN_SECONDS
+        st["cooldown_until"] = now + PROXY_COOLDOWN_SECONDS
         st["latency_ms"] = None
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        st["last_checked_at"] = now
+        if not st.get("offline_since"):
+            st["offline_since"] = now
         _save_proxy_info()
 
 
 def mark_proxy_blocked(url, reason):
     if not url:
         return
+    now = time.time()
     with _proxy_lock:
         _load_proxy_info()
         st = _pinfo(url)
         st["state"] = "cooldown"
-        st["cooldown_until"] = time.time() + PROXY_COOLDOWN_SECONDS
+        st["cooldown_until"] = now + PROXY_COOLDOWN_SECONDS
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        st["last_checked_at"] = now
+        if not st.get("offline_since"):
+            st["offline_since"] = now
         _save_proxy_info()
 
 
@@ -137,12 +152,16 @@ def proxy_statuses():
             if "@" in host:
                 host = host.split("@", 1)[1]
             host = host.split("/", 1)[0]
+            lca = st.get("last_checked_at")
+            ofs = st.get("offline_since")
             out.append({
                 "id": f"proxy:{i}",
                 "label": f"Proxy #{i + 1} ({host})",
                 "state": state,
                 "cooldown_remaining_s": round(cd, 1),
                 "latency_ms": st["latency_ms"],
+                "last_checked_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(lca)) if lca else None,
+                "offline_since": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ofs)) if (ofs and state in ("offline", "cooldown")) else None,
                 "ok": st["ok"],
                 "fail": st["fail"],
                 "last_error": st["last_error"],

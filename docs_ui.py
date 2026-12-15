@@ -1229,9 +1229,9 @@ async function openOverviewView(silent = false) {
           <div class="kpi-sub">${c.hits || 0} hits · ${c.misses || 0} misses · ${c.entries || 0} cached items</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Server Uptime</div>
+          <div class="kpi-label">Check Schedule &amp; Uptime</div>
           <div class="kpi-val">${fmtDuration(ov.uptime_seconds)}</div>
-          <div class="kpi-sub">Last Amazon check: ${w.last_amazon_check_ago_s !== null && w.last_amazon_check_ago_s !== undefined ? fmtDuration(w.last_amazon_check_ago_s) + " ago" : "not yet"}</div>
+          <div class="kpi-sub">Last check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at.slice(11)) : "not yet"} · Next in: ${w.next_check_in_s !== undefined ? fmtDuration(w.next_check_in_s) : "—"}</div>
         </div>
       </div>
 
@@ -1347,7 +1347,9 @@ async function openServersView(silent = false) {
           local.proxy_configured ? `Active egress: ${proxies.length} Proxy` : "Active egress: Direct IP",
           local.amazon_latency_ms ? `Amazon: ${local.amazon_latency_ms}ms` : "Amazon: not tested",
           `OK: ${local.ok || 0} / Fail: ${local.fail || 0}`,
-        ],
+          local.last_checked_at ? `Checked: ${local.last_checked_at.slice(11)}` : "",
+          local.blocked_since ? `Blocked since: ${local.blocked_since.slice(11)}` : "",
+        ].filter(Boolean),
         err: local.last_error,
       },
     ];
@@ -1362,7 +1364,9 @@ async function openServersView(silent = false) {
       meta: [
         p.latency_ms ? `Amazon: ${p.latency_ms}ms` : "Not tested yet",
         `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
-      ],
+        p.last_checked_at ? `Checked: ${p.last_checked_at.slice(11)}` : "",
+        p.offline_since ? `Down since: ${p.offline_since.slice(11)}` : "",
+      ].filter(Boolean),
       err: p.last_error,
     }));
 
@@ -1377,7 +1381,10 @@ async function openServersView(silent = false) {
         n.amazon_latency_ms ? `Amazon: ${n.amazon_latency_ms}ms` : "Amazon: not tested",
         n.latency_ms ? `Ping: ${n.latency_ms}ms` : "Offline",
         `OK: ${n.ok || 0} / Fail: ${n.fail || 0}`,
-      ],
+        n.last_checked_at ? `Checked: ${n.last_checked_at.slice(11)}` : "",
+        n.offline_since ? `Offline since: ${n.offline_since.slice(11)}` : "",
+        n.blocked_since ? `Blocked since: ${n.blocked_since.slice(11)}` : "",
+      ].filter(Boolean),
       err: n.last_error,
     }));
 
@@ -1400,7 +1407,7 @@ async function openServersView(silent = false) {
       <div class="header-row" style="margin-bottom: 18px;">
         <div>
           <h2 class="ep-title">Servers, Proxies &amp; Cooldown Status</h2>
-          <p class="ep-summary">Test cPanel Direct IP, each Proxy, and every Worker Node individually. Blocked servers auto-enter cooldown (cPanel: ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m, Workers: ${Math.round((w.worker_cooldown_seconds || 300) / 60)}m).</p>
+          <p class="ep-summary">All states persisted in SQLite DB · Last full check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at) : "not yet"} · Next check in: ${w.next_check_in_s !== undefined ? fmtDuration(w.next_check_in_s) : "—"} (Cooldown: cPanel ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / Workers ${Math.round((w.worker_cooldown_seconds || 900) / 60)}m)</p>
         </div>
         <div class="btn-row">
           <button type="button" id="sv-check-btn" class="primary">Run Full Amazon Check</button>

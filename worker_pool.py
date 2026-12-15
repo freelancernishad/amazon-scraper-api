@@ -63,7 +63,7 @@ READ_TIMEOUT = float(os.environ.get("WORKER_READ_TIMEOUT", "45"))
 LOCAL_COOLDOWN_SECONDS = float(os.environ.get("LOCAL_COOLDOWN_SECONDS", "1800"))
 WORKER_COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "900"))
 HEALTH_INTERVAL = float(os.environ.get("WORKER_HEALTH_INTERVAL", "30"))
-HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "3"))
+HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "8"))
 AMAZON_CHECK_INTERVAL = float(os.environ.get("AMAZON_CHECK_INTERVAL", "600"))
 AMAZON_CHECK_ASIN = (os.environ.get("AMAZON_CHECK_ASIN") or "B07QSFHT27").strip().upper()
 
@@ -77,7 +77,10 @@ _last_amazon_check = 0.0   # wall-clock unix timestamp
 _probe_started = False
 _stats = {}                # node_url -> {ok, fail, last_error, latency_ms, amazon_latency_ms}
 _local_cooldown_until = 0.0
-_local_stats = {"ok": 0, "fail": 0, "last_error": None, "amazon_latency_ms": None}
+_local_stats = {
+    "ok": 0, "fail": 0, "last_error": None, "amazon_latency_ms": None,
+    "last_checked_at": None, "blocked_since": None,
+}
 
 
 def _load_state_locked():
@@ -122,7 +125,11 @@ def enabled():
 def _node_stats(url):
     return _stats.setdefault(
         url,
-        {"ok": 0, "fail": 0, "last_error": None, "latency_ms": None, "amazon_latency_ms": None},
+        {
+            "ok": 0, "fail": 0, "last_error": None,
+            "latency_ms": None, "amazon_latency_ms": None,
+            "last_checked_at": None, "offline_since": None, "blocked_since": None,
+        },
     )
 
 
@@ -140,11 +147,14 @@ def local_is_healthy():
 
 def mark_local_ok(latency_ms=None):
     global _local_cooldown_until
+    now = time.time()
     with _lock:
         _load_state_locked()
         _local_cooldown_until = 0.0
         _local_stats["ok"] += 1
         _local_stats["last_error"] = None
+        _local_stats["last_checked_at"] = now
+        _local_stats["blocked_since"] = None
         if latency_ms is not None:
             _local_stats["amazon_latency_ms"] = _smooth_ms(_local_stats["amazon_latency_ms"], latency_ms)
         _save_state_locked()
@@ -152,15 +162,20 @@ def mark_local_ok(latency_ms=None):
 
 def mark_local_blocked(reason):
     global _local_cooldown_until
+    now = time.time()
     with _lock:
         _load_state_locked()
-        _local_cooldown_until = time.time() + LOCAL_COOLDOWN_SECONDS
+        _local_cooldown_until = now + LOCAL_COOLDOWN_SECONDS
         _local_stats["fail"] += 1
         _local_stats["last_error"] = str(reason)[:200]
+        _local_stats["last_checked_at"] = now
+        if not _local_stats.get("blocked_since"):
+            _local_stats["blocked_since"] = now
         _save_state_locked()
 
 
 def _mark_ok(url, latency_ms=None):
+    now = time.time()
     with _lock:
         _load_state_locked()
         _online[url] = True
@@ -168,29 +183,41 @@ def _mark_ok(url, latency_ms=None):
         st = _node_stats(url)
         st["ok"] += 1
         st["last_error"] = None
+        st["last_checked_at"] = now
+        st["offline_since"] = None
+        st["blocked_since"] = None
         if latency_ms is not None:
             st["amazon_latency_ms"] = _smooth_ms(st["amazon_latency_ms"], latency_ms)
         _save_state_locked()
 
 
 def _mark_offline(url, reason):
+    now = time.time()
     with _lock:
         _load_state_locked()
         _online[url] = False
         st = _node_stats(url)
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        st["last_checked_at"] = now
+        if not st.get("offline_since"):
+            st["offline_since"] = now
         _save_state_locked()
 
 
 def _mark_blocked(url, reason):
+    now = time.time()
     with _lock:
         _load_state_locked()
         _online[url] = True
-        _cooldown_until[url] = time.time() + WORKER_COOLDOWN_SECONDS
+        _cooldown_until[url] = now + WORKER_COOLDOWN_SECONDS
         st = _node_stats(url)
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        st["last_checked_at"] = now
+        st["offline_since"] = None
+        if not st.get("blocked_since"):
+            st["blocked_since"] = now
         _save_state_locked()
 
 
@@ -209,15 +236,21 @@ def _probe_one(url):
         ok = False
         err = f"{type(e).__name__}: {e}"
     ms = round((time.perf_counter() - t0) * 1000)
+    now = time.time()
     with _lock:
         _load_state_locked()
         _online[url] = ok
         st = _node_stats(url)
         st["latency_ms"] = ms if ok else None
+        st["last_checked_at"] = now
         if not ok:
             st["last_error"] = str(err)[:200]
-        elif st["last_error"] and _cooldown_until.get(url, 0.0) <= time.time():
-            st["last_error"] = None
+            if not st.get("offline_since"):
+                st["offline_since"] = now
+        else:
+            st["offline_since"] = None
+            if st["last_error"] and _cooldown_until.get(url, 0.0) <= now:
+                st["last_error"] = None
         _save_state_locked()
     return ok
 
@@ -570,6 +603,12 @@ def _proxy_label(url, idx):
     return f"Proxy #{idx + 1} ({host})"
 
 
+def _fmt_ts(ts):
+    if not ts:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
 def status(refresh=True):
     """Live health, speed & priority ranking summary of cPanel + all worker nodes."""
     if NODES:
@@ -602,6 +641,9 @@ def status(refresh=True):
                 "latency_ms": st["latency_ms"],
                 "amazon_latency_ms": st["amazon_latency_ms"],
                 "cooldown_remaining_s": round(cd, 1),
+                "last_checked_at": _fmt_ts(st.get("last_checked_at")),
+                "offline_since": _fmt_ts(st.get("offline_since")) if state == "offline" else None,
+                "blocked_since": _fmt_ts(st.get("blocked_since")) if state == "cooldown" else None,
                 "ok": st["ok"],
                 "fail": st["fail"],
                 "last_error": st["last_error"],
@@ -613,6 +655,8 @@ def status(refresh=True):
             "priority_rank": rank_map.get("local"),
             "amazon_latency_ms": _local_stats["amazon_latency_ms"],
             "cooldown_remaining_s": round(local_cd, 1),
+            "last_checked_at": _fmt_ts(_local_stats.get("last_checked_at")),
+            "blocked_since": _fmt_ts(_local_stats.get("blocked_since")) if local_cd > 0 else None,
             "proxy_configured": bool(config.AMAZON_PROXY),
             "proxy_count": len(config.AMAZON_PROXIES),
             "ok": _local_stats["ok"],
@@ -621,13 +665,17 @@ def status(refresh=True):
         }
         proxies_info = config.proxy_statuses()
         age = round(now - _last_amazon_check, 1) if _last_amazon_check > 0 else None
+        next_in = round(max(0.0, (_last_amazon_check + AMAZON_CHECK_INTERVAL) - now), 1) if _last_amazon_check > 0 else 0.0
         return {
             "enabled": bool(NODES),
             "strategy": "fastest-healthy-first",
             "local_cooldown_seconds": int(LOCAL_COOLDOWN_SECONDS),
             "worker_cooldown_seconds": int(WORKER_COOLDOWN_SECONDS),
             "amazon_check_interval_s": int(AMAZON_CHECK_INTERVAL),
+            "last_amazon_check_at": _fmt_ts(_last_amazon_check) if _last_amazon_check > 0 else None,
             "last_amazon_check_ago_s": age,
+            "next_check_in_s": next_in,
+            "next_check_at": _fmt_ts(_last_amazon_check + AMAZON_CHECK_INTERVAL) if _last_amazon_check > 0 else None,
             "route_order": order,
             "local": local_info,
             "proxies": proxies_info,
