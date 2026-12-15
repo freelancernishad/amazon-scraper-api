@@ -14,10 +14,10 @@ Environment variables (all optional):
     WORKER_NODES            comma-separated worker base URLs
     WORKER_READ_TIMEOUT     seconds to wait for worker scrape response (default: 45)
     LOCAL_COOLDOWN_SECONDS  seconds to cool down blocked cPanel/local IP (default: 1800 = 30 min)
-    WORKER_COOLDOWN_SECONDS seconds to cool down blocked worker PC/node (default: 300 = 5 min)
+    WORKER_COOLDOWN_SECONDS seconds to cool down blocked worker PC/node (default: 900 = 15 min)
     WORKER_HEALTH_INTERVAL  seconds between fast /health online pings (default: 30)
     WORKER_HEALTH_TIMEOUT   seconds to wait for each /health ping (default: 3)
-    AMAZON_CHECK_INTERVAL   seconds between automatic live Amazon checks (default: 900 = 15 min)
+    AMAZON_CHECK_INTERVAL   seconds between automatic live Amazon checks (default: 600 = 10 min)
     AMAZON_CHECK_ASIN       ASIN used for lightweight Amazon check (default: B07QSFHT27)
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -60,10 +60,10 @@ NODES = _parse_nodes()
 FALLBACK_LOCAL = os.environ.get("WORKER_FALLBACK_LOCAL", "true").strip().lower() not in ("0", "false", "no", "off")
 READ_TIMEOUT = float(os.environ.get("WORKER_READ_TIMEOUT", "45"))
 LOCAL_COOLDOWN_SECONDS = float(os.environ.get("LOCAL_COOLDOWN_SECONDS", "1800"))
-WORKER_COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "300"))
+WORKER_COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "900"))
 HEALTH_INTERVAL = float(os.environ.get("WORKER_HEALTH_INTERVAL", "30"))
 HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "3"))
-AMAZON_CHECK_INTERVAL = float(os.environ.get("AMAZON_CHECK_INTERVAL", "900"))
+AMAZON_CHECK_INTERVAL = float(os.environ.get("AMAZON_CHECK_INTERVAL", "600"))
 AMAZON_CHECK_ASIN = (os.environ.get("AMAZON_CHECK_ASIN") or "B07QSFHT27").strip().upper()
 
 _lock = threading.Lock()
@@ -295,6 +295,26 @@ def check_all_amazon(asin=None):
         }
 
 
+def _recheck_expiring_cooldowns():
+    """Proactively re-test any server whose cooldown has <= 60s remaining BEFORE
+    it expires, so still-blocked servers get re-extended and never hit user requests."""
+    now = time.monotonic()
+    due_local = False
+    due_workers = []
+    with _lock:
+        if 0 < (_local_cooldown_until - now) <= 60.0:
+            due_local = True
+        for url in NODES:
+            rem = _cooldown_until.get(url, 0.0) - now
+            if 0 < rem <= 60.0:
+                due_workers.append(url)
+    if due_local:
+        probe_local_amazon()
+    if due_workers:
+        with ThreadPoolExecutor(max_workers=min(5, len(due_workers))) as pool:
+            list(pool.map(_probe_worker_amazon, due_workers))
+
+
 def _ensure_background_probe():
     global _probe_started
     if not NODES:
@@ -312,6 +332,7 @@ def _ensure_background_probe():
                     check_all_amazon()
                 else:
                     probe_all(force=True)
+                    _recheck_expiring_cooldowns()
             except Exception:
                 pass
             time.sleep(max(10.0, HEALTH_INTERVAL))
