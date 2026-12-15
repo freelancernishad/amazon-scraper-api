@@ -279,9 +279,9 @@ def probe_all(force=False):
 
 
 def probe_local_amazon(asin=None, attempts=2):
-    """Lightweight (~40 KB) Amazon check on local cPanel (using configured AMAZON_PROXY if set).
-    Retries up to `attempts` times (fresh session / rotating proxy IP each try) before storing
-    a COOLDOWN status in SQLite, so a single slow rotating IP never causes a false cooldown."""
+    """Lightweight (~40 KB) Amazon check on local cPanel Direct IP (NO proxy).
+    Kept strictly separate from `probe_proxy_amazon` so they never collide on the
+    same rotating proxy gateway during parallel health checks."""
     from amazon import fetch as amz_fetch, sites
 
     asin = (asin or AMAZON_CHECK_ASIN).upper()
@@ -289,12 +289,9 @@ def probe_local_amazon(asin=None, attempts=2):
     last_err = "Unknown error"
     last_ms = 0
     for attempt in range(1, max(1, attempts) + 1):
-        proxy_url = config.next_amazon_proxy()
         t0 = time.perf_counter()
         sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=12, use_thread_local_curl=False)
         try:
-            if proxy_url:
-                sess.proxies = {"http": proxy_url, "https": proxy_url}
             sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
             sess.cookies.set(sites.locale_cookie(site), site["language"], domain="." + site["domain"], path="/")
             headers = {
@@ -394,8 +391,10 @@ def probe_proxy_amazon(idx, asin=None, attempts=2):
     last_err = "Unknown error"
     last_ms = 0
     for attempt in range(1, max(1, attempts) + 1):
+        if attempt > 1:
+            time.sleep(0.4)
         t0 = time.perf_counter()
-        sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=12, use_thread_local_curl=False)
+        sess = curl_requests.Session(impersonate=site["fingerprint"], timeout=15, use_thread_local_curl=False)
         try:
             sess.proxies = {"http": proxy_url, "https": proxy_url}
             sess.cookies.set("i18n-prefs", site["currency"], domain="." + site["domain"], path="/")
@@ -451,22 +450,21 @@ def check_all_amazon(asin=None):
             _check_started_at = time.time()
             _save_state_locked()
         try:
-            tasks = (
-                [("local", None)]
-                + [("proxy", i) for i in range(len(config.AMAZON_PROXIES))]
-                + [("worker", u) for u in NODES]
-            )
+            tasks = [("local", None)] + [("worker", u) for u in NODES]
+            if config.AMAZON_PROXIES:
+                tasks.append(("proxies_seq", None))
 
             def _run(item):
                 kind, arg = item
                 if kind == "local":
-                    return probe_local_amazon(asin)
-                if kind == "proxy":
-                    return probe_proxy_amazon(arg, asin)
-                return _probe_worker_amazon(arg, asin)
+                    return [probe_local_amazon(asin)]
+                if kind == "proxies_seq":
+                    return [probe_proxy_amazon(i, asin) for i in range(len(config.AMAZON_PROXIES))]
+                return [_probe_worker_amazon(arg, asin)]
 
             with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
-                results = list(pool.map(_run, tasks))
+                nested = list(pool.map(_run, tasks))
+            results = [r for grp in nested for r in grp]
         finally:
             now = time.time()
             with _lock:
@@ -547,9 +545,17 @@ def best_route_order():
 
     now = time.time()
     candidates = []
+    proxy_healthy_ms = None
+    if config.AMAZON_PROXIES:
+        healthy_px = [p for p in config.proxy_statuses() if p.get("state") == "healthy"]
+        if healthy_px:
+            ms_vals = [p["latency_ms"] for p in healthy_px if p.get("latency_ms") is not None]
+            proxy_healthy_ms = min(ms_vals) if ms_vals else 1500
     with _lock:
         _load_state_locked()
-        if now >= _local_cooldown_until:
+        if proxy_healthy_ms is not None:
+            candidates.append(("local", proxy_healthy_ms))
+        elif now >= _local_cooldown_until:
             lms = _local_stats["amazon_latency_ms"]
             candidates.append(("local", lms if lms is not None else 1500))
         for url in NODES:
