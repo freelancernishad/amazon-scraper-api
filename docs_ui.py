@@ -1154,6 +1154,7 @@ async function openOverviewView(silent = false) {
     const req = ov.requests || {};
     const c = ov.cache || {};
     const local = w.local || {};
+    const proxies = w.proxies || [];
     const nodes = w.nodes || [];
     const recent = ov.recent_requests || [];
     updateSidebarBadges(w);
@@ -1162,6 +1163,10 @@ async function openOverviewView(silent = false) {
     const cooldownCount = (local.state === "cooldown" ? 1 : 0) + nodes.filter((n) => n.state === "cooldown").length;
     const offlineCount = nodes.filter((n) => n.state === "offline").length;
     const totalServers = 1 + nodes.length;
+
+    const proxyHealthy = proxies.filter((p) => p.state === "healthy").length;
+    const proxyCd = proxies.filter((p) => p.state === "cooldown").length;
+    const proxyOff = proxies.filter((p) => p.state === "offline").length;
 
     const routeOrder = w.route_order || [];
     const fastestTarget = routeOrder[0] || "none";
@@ -1195,6 +1200,12 @@ async function openOverviewView(silent = false) {
           <div class="kpi-val" style="color: var(--green)">${healthyCount} / ${totalServers}</div>
           <div class="kpi-sub">${cooldownCount} in cooldown · ${offlineCount} offline</div>
         </div>
+        ${proxies.length ? `
+        <div class="kpi-card">
+          <div class="kpi-label">Healthy Proxies</div>
+          <div class="kpi-val" style="color: ${proxyHealthy > 0 ? "var(--green)" : "var(--red)"}">${proxyHealthy} / ${proxies.length}</div>
+          <div class="kpi-sub">${proxyCd} cooldown · ${proxyOff} offline</div>
+        </div>` : ""}
         <div class="kpi-card">
           <div class="kpi-label">#1 Fastest Active Server</div>
           <div class="kpi-val" style="font-size: 16px; color: var(--accent)">${escHtml(fastestLabel)}</div>
@@ -1219,7 +1230,7 @@ async function openOverviewView(silent = false) {
 
       <section class="cluster-card">
         <div class="card-head">
-          <h2>Live Routing Priority Order (Fastest Healthy First)</h2>
+          <h2>Live Routing Priority Order (Servers: Fastest Healthy First)</h2>
           <button type="button" id="goto-servers-btn">Manage &amp; Test Servers →</button>
         </div>
         <div class="route-chain">
@@ -1233,6 +1244,23 @@ async function openOverviewView(silent = false) {
           `).join("") : '<span style="color: var(--red)">No healthy servers available right now (all offline or in cooldown).</span>'}
         </div>
       </section>
+
+      ${proxies.length ? `
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Configured Proxies (${proxyHealthy}/${proxies.length} Healthy — Separate from Worker Nodes)</h2>
+          <span style="font-size: 12px; color: var(--muted)">Used by cPanel egress; offline/blocked proxies are auto-skipped</span>
+        </div>
+        <div class="route-chain">
+          ${proxies.map((p) => `
+            <span class="route-step">
+              <span>${escHtml(p.label)}</span>
+              ${stateBadge(p.state || "untested", p.cooldown_remaining_s || 0)}
+              ${p.latency_ms ? `<span style="color: var(--green)">${p.latency_ms}ms</span>` : ""}
+            </span>
+          `).join("")}
+        </div>
+      </section>` : ""}
 
       <section class="cluster-card">
         <div class="card-head">
@@ -1300,7 +1328,7 @@ async function openServersView(silent = false) {
     const nodes = w.nodes || [];
     updateSidebarBadges(w);
 
-    const localCards = [
+    const directCards = [
       {
         target: "direct",
         btnLabel: "Test Direct IP",
@@ -1315,20 +1343,21 @@ async function openServersView(silent = false) {
         ],
         err: local.last_error,
       },
-      ...proxies.map((p) => ({
-        target: p.id,
-        btnLabel: "Test Proxy",
-        label: p.label,
-        state: p.state || "untested",
-        rank: null,
-        cd: p.cooldown_remaining_s || 0,
-        meta: [
-          p.latency_ms ? `Amazon: ${p.latency_ms}ms` : "cPanel Egress Proxy",
-          `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
-        ],
-        err: p.last_error,
-      })),
     ];
+
+    const proxyCards = proxies.map((p) => ({
+      target: p.id,
+      btnLabel: "Test Proxy",
+      label: p.label,
+      state: p.state || "untested",
+      rank: null,
+      cd: p.cooldown_remaining_s || 0,
+      meta: [
+        p.latency_ms ? `Amazon: ${p.latency_ms}ms` : "Not tested yet",
+        `OK: ${p.ok || 0} / Fail: ${p.fail || 0}`,
+      ],
+      err: p.last_error,
+    }));
 
     const workerCards = nodes.map((n) => ({
       target: n.url,
@@ -1373,8 +1402,18 @@ async function openServersView(silent = false) {
       </div>
 
       <section class="cluster-card">
-        <div class="card-head"><h2>cPanel Main Server &amp; Proxies (${localCards.length})</h2></div>
-        <div class="node-grid">${renderCards(localCards, "local")}</div>
+        <div class="card-head"><h2>cPanel Main Server (Direct IP)</h2></div>
+        <div class="node-grid">${renderCards(directCards, "direct")}</div>
+      </section>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Configured Proxies (${proxyCards.filter((p) => p.state === "healthy").length}/${proxyCards.length} Healthy)</h2>
+          <span style="font-size: 12px; color: var(--muted)">Offline &amp; blocked proxies are automatically skipped</span>
+        </div>
+        <div class="node-grid">
+          ${proxyCards.length ? renderCards(proxyCards, "proxy") : '<p style="color: var(--muted); margin: 0;">No AMAZON_PROXY configured on this server.</p>'}
+        </div>
       </section>
 
       <section class="cluster-card">
@@ -1398,7 +1437,7 @@ async function openServersView(silent = false) {
     main.querySelectorAll(".test-node-btn").forEach((btn) => {
       const prefix = btn.getAttribute("data-prefix");
       const idx = Number(btn.getAttribute("data-idx"));
-      const card = prefix === "local" ? localCards[idx] : workerCards[idx];
+      const card = prefix === "direct" ? directCards[idx] : (prefix === "proxy" ? proxyCards[idx] : workerCards[idx]);
       btn.dataset.origLabel = card.btnLabel;
       const outEl = document.getElementById(`out-${prefix}-${idx}`);
       btn.onclick = () => testNodeTarget(card.target, btn, outEl);
