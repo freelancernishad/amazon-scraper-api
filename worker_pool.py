@@ -653,6 +653,7 @@ def _fmt_ts(ts):
 
 def status(refresh=True):
     """Live health, speed & priority ranking summary of cPanel + all worker nodes."""
+    global _check_started_at
     if NODES:
         if refresh:
             probe_all(force=False)
