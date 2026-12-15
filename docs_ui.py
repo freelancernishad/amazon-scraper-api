@@ -1112,7 +1112,7 @@ function updateSidebarBadges(w) {
   }
 }
 
-async function testNodeTarget(target, btn, outEl) {
+async function testNodeTarget(target, btn, outEl, badgeEl, errEl) {
   btn.disabled = true;
   btn.textContent = "Testing…";
   outEl.style.color = "var(--muted)";
@@ -1124,10 +1124,17 @@ async function testNodeTarget(target, btn, outEl) {
       outEl.style.color = "var(--green)";
       const priceTxt = data.price !== null && data.price !== undefined ? `$${data.price}` : "N/A";
       outEl.textContent = `OK · ${priceTxt} · ${data.stock || "OK"} · ${data.latency_ms} ms`;
+      if (badgeEl) badgeEl.innerHTML = stateBadge("healthy", 0);
+      if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
     } else {
       outEl.style.color = "var(--red)";
-      outEl.textContent = `ERR (${data.latency_ms || 0} ms): ${data.error || "Failed"}`;
+      const errTxt = data.error || "Failed";
+      outEl.textContent = `ERR (${data.latency_ms || 0} ms): ${errTxt}`;
+      const isOff = /ConnectionError|timed out|HTTP 52|HTTP 530/i.test(errTxt);
+      if (badgeEl) badgeEl.innerHTML = stateBadge(isOff ? "offline" : "cooldown", target === "direct" || target.startsWith("proxy:") ? 1800 : 900);
+      if (errEl) { errEl.style.display = ""; errEl.textContent = errTxt; }
     }
+    fetch("/health").then((r) => r.json()).then((h) => updateSidebarBadges(h.workers)).catch(() => {});
   } catch (err) {
     outEl.style.color = "var(--red)";
     outEl.textContent = `ERR: ${err}`;
@@ -1378,10 +1385,10 @@ async function openServersView(silent = false) {
       <div class="node-box">
         <div class="node-top">
           <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
-          ${stateBadge(c.state, c.cd)}
+          <span id="badge-${prefix}-${idx}">${stateBadge(c.state, c.cd)}</span>
         </div>
         <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}</div>
-        ${c.err ? `<div class="node-err">${escHtml(c.err)}</div>` : ""}
+        <div id="err-${prefix}-${idx}" class="node-err" style="${c.err ? "" : "display:none;"}">${c.err ? escHtml(c.err) : ""}</div>
         <div class="node-actions">
           <button type="button" class="test-node-btn" data-prefix="${prefix}" data-idx="${idx}">${escHtml(c.btnLabel)}</button>
           <span id="out-${prefix}-${idx}" class="node-test-out"></span>
@@ -1440,7 +1447,9 @@ async function openServersView(silent = false) {
       const card = prefix === "direct" ? directCards[idx] : (prefix === "proxy" ? proxyCards[idx] : workerCards[idx]);
       btn.dataset.origLabel = card.btnLabel;
       const outEl = document.getElementById(`out-${prefix}-${idx}`);
-      btn.onclick = () => testNodeTarget(card.target, btn, outEl);
+      const badgeEl = document.getElementById(`badge-${prefix}-${idx}`);
+      const errEl = document.getElementById(`err-${prefix}-${idx}`);
+      btn.onclick = () => testNodeTarget(card.target, btn, outEl, badgeEl, errEl);
     });
     stopAutoRefresh();
   } catch (err) {

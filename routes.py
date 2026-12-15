@@ -378,6 +378,10 @@ def test_node():
 
     if target in ("direct", "local"):
         res = _probe_amazon_egress(asin, proxy_url=None)
+        if res.get("ok"):
+            worker_pool.mark_local_ok(res.get("latency_ms"))
+        else:
+            worker_pool.mark_local_blocked(res.get("error") or "Direct IP blocked")
         return json_response({"target": "direct", **res})
 
     if target.startswith("proxy:"):
@@ -406,10 +410,18 @@ def test_node():
         )
         ms = round((time.perf_counter() - t0) * 1000)
         if resp.status_code != 200:
+            if resp.status_code in worker_pool._OFFLINE_HTTP_CODES:
+                worker_pool._mark_offline(target, f"HTTP {resp.status_code}")
+            else:
+                worker_pool._mark_blocked(target, f"HTTP {resp.status_code}")
             return json_response({"target": target, "ok": False, "status": resp.status_code, "latency_ms": ms, "error": f"HTTP {resp.status_code}"})
         data = json.loads(resp.text or "{}")
         item = (data.get("products") or [{}])[0]
         err = item.get("error")
+        if err:
+            worker_pool._mark_blocked(target, err)
+        else:
+            worker_pool._mark_ok(target, ms)
         return json_response({
             "target": target,
             "ok": not bool(err),
@@ -421,6 +433,7 @@ def test_node():
             "error": err,
         })
     except Exception as e:
+        worker_pool._mark_offline(target, f"{type(e).__name__}: {e}")
         return json_response({
             "target": target,
             "ok": False,
