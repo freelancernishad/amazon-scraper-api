@@ -29,8 +29,20 @@ _REQ_METRICS = {"total": 0, "ok": 0, "error": 0}
 _RECENT_REQUESTS = deque(maxlen=25)
 
 
+def _load_req_metrics_locked():
+    saved = cache.kv_get("req_metrics")
+    if isinstance(saved, dict):
+        if isinstance(saved.get("counts"), dict):
+            _REQ_METRICS.update(saved["counts"])
+        if isinstance(saved.get("recent"), list):
+            _RECENT_REQUESTS.clear()
+            for item in saved["recent"][:25]:
+                _RECENT_REQUESTS.append(item)
+
+
 def _record_request(path, status_code, latency_ms, cache_state, served_by):
     with _METRICS_LOCK:
+        _load_req_metrics_locked()
         _REQ_METRICS["total"] += 1
         if 200 <= status_code < 400:
             _REQ_METRICS["ok"] += 1
@@ -44,6 +56,7 @@ def _record_request(path, status_code, latency_ms, cache_state, served_by):
             "cache": cache_state,
             "served_by": served_by,
         })
+        cache.kv_set("req_metrics", {"counts": dict(_REQ_METRICS), "recent": list(_RECENT_REQUESTS)})
 
 
 def json_response(data, status=200):
@@ -327,6 +340,7 @@ def health_overview():
     """Real-time dashboard overview: uptime, request totals, cache stats,
     recent request log, and live worker/proxy health + speed rankings."""
     with _METRICS_LOCK:
+        _load_req_metrics_locked()
         req_stats = dict(_REQ_METRICS)
         recent = list(_RECENT_REQUESTS)
     total = req_stats["total"]

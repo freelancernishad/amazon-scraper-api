@@ -26,6 +26,7 @@ import os
 import threading
 import time
 
+import cache
 import config
 from curl_cffi import requests as curl_requests
 
@@ -69,14 +70,49 @@ AMAZON_CHECK_ASIN = (os.environ.get("AMAZON_CHECK_ASIN") or "B07QSFHT27").strip(
 _lock = threading.Lock()
 _probe_lock = threading.Lock()
 _amz_check_lock = threading.Lock()
-_cooldown_until = {}       # node_url -> monotonic timestamp
+_cooldown_until = {}       # node_url -> wall-clock unix timestamp (time.time())
 _online = {}               # node_url -> bool
-_last_probe = 0.0
-_last_amazon_check = 0.0
+_last_probe = 0.0          # wall-clock unix timestamp
+_last_amazon_check = 0.0   # wall-clock unix timestamp
 _probe_started = False
 _stats = {}                # node_url -> {ok, fail, last_error, latency_ms, amazon_latency_ms}
 _local_cooldown_until = 0.0
 _local_stats = {"ok": 0, "fail": 0, "last_error": None, "amazon_latency_ms": None}
+
+
+def _load_state_locked():
+    """Load shared cluster state from SQLite so all cPanel Passenger worker
+    processes see the exact same cooldowns, online states, and speeds."""
+    global _last_probe, _last_amazon_check, _local_cooldown_until
+    saved = cache.kv_get("worker_pool_state")
+    if not isinstance(saved, dict):
+        return
+    if isinstance(saved.get("cooldown_until"), dict):
+        _cooldown_until.clear()
+        _cooldown_until.update(saved["cooldown_until"])
+    if isinstance(saved.get("online"), dict):
+        _online.clear()
+        _online.update(saved["online"])
+    if isinstance(saved.get("stats"), dict):
+        _stats.clear()
+        _stats.update(saved["stats"])
+    if isinstance(saved.get("local_stats"), dict):
+        _local_stats.update(saved["local_stats"])
+    _local_cooldown_until = float(saved.get("local_cooldown_until") or 0.0)
+    _last_probe = float(saved.get("last_probe") or 0.0)
+    _last_amazon_check = float(saved.get("last_amazon_check") or 0.0)
+
+
+def _save_state_locked():
+    cache.kv_set("worker_pool_state", {
+        "cooldown_until": _cooldown_until,
+        "online": _online,
+        "stats": _stats,
+        "local_stats": _local_stats,
+        "local_cooldown_until": _local_cooldown_until,
+        "last_probe": _last_probe,
+        "last_amazon_check": _last_amazon_check,
+    })
 
 
 def enabled():
@@ -98,29 +134,35 @@ def _smooth_ms(old_ms, new_ms):
 
 def local_is_healthy():
     with _lock:
-        return time.monotonic() >= _local_cooldown_until
+        _load_state_locked()
+        return time.time() >= _local_cooldown_until
 
 
 def mark_local_ok(latency_ms=None):
     global _local_cooldown_until
     with _lock:
+        _load_state_locked()
         _local_cooldown_until = 0.0
         _local_stats["ok"] += 1
         _local_stats["last_error"] = None
         if latency_ms is not None:
             _local_stats["amazon_latency_ms"] = _smooth_ms(_local_stats["amazon_latency_ms"], latency_ms)
+        _save_state_locked()
 
 
 def mark_local_blocked(reason):
     global _local_cooldown_until
     with _lock:
-        _local_cooldown_until = time.monotonic() + LOCAL_COOLDOWN_SECONDS
+        _load_state_locked()
+        _local_cooldown_until = time.time() + LOCAL_COOLDOWN_SECONDS
         _local_stats["fail"] += 1
         _local_stats["last_error"] = str(reason)[:200]
+        _save_state_locked()
 
 
 def _mark_ok(url, latency_ms=None):
     with _lock:
+        _load_state_locked()
         _online[url] = True
         _cooldown_until.pop(url, None)
         st = _node_stats(url)
@@ -128,23 +170,28 @@ def _mark_ok(url, latency_ms=None):
         st["last_error"] = None
         if latency_ms is not None:
             st["amazon_latency_ms"] = _smooth_ms(st["amazon_latency_ms"], latency_ms)
+        _save_state_locked()
 
 
 def _mark_offline(url, reason):
     with _lock:
+        _load_state_locked()
         _online[url] = False
         st = _node_stats(url)
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        _save_state_locked()
 
 
 def _mark_blocked(url, reason):
     with _lock:
+        _load_state_locked()
         _online[url] = True
-        _cooldown_until[url] = time.monotonic() + WORKER_COOLDOWN_SECONDS
+        _cooldown_until[url] = time.time() + WORKER_COOLDOWN_SECONDS
         st = _node_stats(url)
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        _save_state_locked()
 
 
 def _probe_one(url):
@@ -163,13 +210,15 @@ def _probe_one(url):
         err = f"{type(e).__name__}: {e}"
     ms = round((time.perf_counter() - t0) * 1000)
     with _lock:
+        _load_state_locked()
         _online[url] = ok
         st = _node_stats(url)
         st["latency_ms"] = ms if ok else None
         if not ok:
             st["last_error"] = str(err)[:200]
-        elif st["last_error"] and _cooldown_until.get(url, 0.0) <= time.monotonic():
+        elif st["last_error"] and _cooldown_until.get(url, 0.0) <= time.time():
             st["last_error"] = None
+        _save_state_locked()
     return ok
 
 
@@ -179,12 +228,18 @@ def probe_all(force=False):
     if not NODES:
         return
     with _probe_lock:
-        now = time.monotonic()
-        if not force and _last_probe > 0.0 and (now - _last_probe) < 5.0:
+        with _lock:
+            _load_state_locked()
+            last_p = _last_probe
+        now = time.time()
+        if not force and last_p > 0.0 and (now - last_p) < 5.0:
             return
         with ThreadPoolExecutor(max_workers=min(10, len(NODES))) as pool:
             list(pool.map(_probe_one, NODES))
-        _last_probe = time.monotonic()
+        with _lock:
+            _load_state_locked()
+            _last_probe = time.time()
+            _save_state_locked()
 
 
 def probe_local_amazon(asin=None):
@@ -339,9 +394,12 @@ def check_all_amazon(asin=None):
 
         with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
             results = list(pool.map(_run, tasks))
-        now = time.monotonic()
-        _last_amazon_check = now
-        _last_probe = now
+        now = time.time()
+        with _lock:
+            _load_state_locked()
+            _last_amazon_check = now
+            _last_probe = now
+            _save_state_locked()
         return {
             "checked_asin": asin,
             "results": results,
@@ -352,10 +410,11 @@ def check_all_amazon(asin=None):
 def _recheck_expiring_cooldowns():
     """Proactively re-test any server whose cooldown has <= 60s remaining BEFORE
     it expires, so still-blocked servers get re-extended and never hit user requests."""
-    now = time.monotonic()
+    now = time.time()
     due_local = False
     due_workers = []
     with _lock:
+        _load_state_locked()
         if 0 < (_local_cooldown_until - now) <= 60.0:
             due_local = True
         for url in NODES:
@@ -381,8 +440,11 @@ def _ensure_background_probe():
     def _loop():
         while True:
             try:
-                now = time.monotonic()
-                if _last_amazon_check == 0.0 or (now - _last_amazon_check) >= AMAZON_CHECK_INTERVAL:
+                now = time.time()
+                with _lock:
+                    _load_state_locked()
+                    last_chk = _last_amazon_check
+                if last_chk == 0.0 or (now - last_chk) >= AMAZON_CHECK_INTERVAL:
                     check_all_amazon()
                 else:
                     probe_all(force=True)
@@ -403,15 +465,16 @@ def best_route_order():
     """
     _ensure_background_probe()
     with _lock:
+        _load_state_locked()
         never_probed = bool(NODES) and _last_probe == 0.0
     if never_probed:
         probe_all(force=True)
 
-    now = time.monotonic()
+    now = time.time()
     candidates = []
     with _lock:
+        _load_state_locked()
         if now >= _local_cooldown_until:
-            # Default local speed slightly lower (1500ms) when unmeasured so local is tried first until measured
             lms = _local_stats["amazon_latency_ms"]
             candidates.append(("local", lms if lms is not None else 1500))
         for url in NODES:
@@ -422,7 +485,6 @@ def best_route_order():
             st = _node_stats(url)
             wms = st["amazon_latency_ms"]
             if wms is None:
-                # Fallback to ping + 2000ms estimate until Amazon speed is measured
                 wms = (st["latency_ms"] or 500) + 2000
             candidates.append((url, wms))
 
@@ -515,11 +577,12 @@ def status(refresh=True):
             probe_all(force=False)
         _ensure_background_probe()
 
-    now = time.monotonic()
+    now = time.time()
     order = best_route_order() if NODES else (["local"] if local_is_healthy() else [])
     rank_map = {t: i + 1 for i, t in enumerate(order)}
 
     with _lock:
+        _load_state_locked()
         out = []
         for url in NODES:
             is_up = _online.get(url, False)

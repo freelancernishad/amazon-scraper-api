@@ -33,7 +33,26 @@ PROXY_COOLDOWN_SECONDS = float(os.environ.get("PROXY_COOLDOWN_SECONDS", "1800"))
 
 _proxy_lock = threading.Lock()
 _proxy_idx = 0
-_proxy_info = {}  # url -> {state, cooldown_until, latency_ms, ok, fail, last_error}
+_proxy_info = {}  # url -> {state, cooldown_until (wall time), latency_ms, ok, fail, last_error}
+
+
+def _load_proxy_info():
+    """Sync per-proxy state from shared SQLite so all cPanel worker processes see it."""
+    try:
+        import cache as _cache
+        saved = _cache.kv_get("proxy_state")
+        if isinstance(saved, dict):
+            _proxy_info.update(saved)
+    except Exception:
+        pass
+
+
+def _save_proxy_info():
+    try:
+        import cache as _cache
+        _cache.kv_set("proxy_state", _proxy_info)
+    except Exception:
+        pass
 
 
 def _pinfo(url):
@@ -47,6 +66,7 @@ def mark_proxy_ok(url, latency_ms=None):
     if not url:
         return
     with _proxy_lock:
+        _load_proxy_info()
         st = _pinfo(url)
         st["state"] = "healthy"
         st["cooldown_until"] = 0.0
@@ -54,29 +74,34 @@ def mark_proxy_ok(url, latency_ms=None):
         st["last_error"] = None
         if latency_ms is not None:
             st["latency_ms"] = round(latency_ms)
+        _save_proxy_info()
 
 
 def mark_proxy_offline(url, reason):
     if not url:
         return
     with _proxy_lock:
+        _load_proxy_info()
         st = _pinfo(url)
         st["state"] = "offline"
-        st["cooldown_until"] = time.monotonic() + PROXY_COOLDOWN_SECONDS
+        st["cooldown_until"] = time.time() + PROXY_COOLDOWN_SECONDS
         st["latency_ms"] = None
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        _save_proxy_info()
 
 
 def mark_proxy_blocked(url, reason):
     if not url:
         return
     with _proxy_lock:
+        _load_proxy_info()
         st = _pinfo(url)
         st["state"] = "cooldown"
-        st["cooldown_until"] = time.monotonic() + PROXY_COOLDOWN_SECONDS
+        st["cooldown_until"] = time.time() + PROXY_COOLDOWN_SECONDS
         st["fail"] += 1
         st["last_error"] = str(reason)[:200]
+        _save_proxy_info()
 
 
 def next_amazon_proxy():
@@ -86,8 +111,9 @@ def next_amazon_proxy():
         return None
     if len(AMAZON_PROXIES) == 1:
         return AMAZON_PROXIES[0]
-    now = time.monotonic()
+    now = time.time()
     with _proxy_lock:
+        _load_proxy_info()
         healthy = [u for u in AMAZON_PROXIES if _pinfo(u)["cooldown_until"] <= now]
         pool = healthy if healthy else AMAZON_PROXIES
         proxy = pool[_proxy_idx % len(pool)]
@@ -97,9 +123,10 @@ def next_amazon_proxy():
 
 def proxy_statuses():
     """Return masked per-proxy health/cooldown status list for /health & /docs."""
-    now = time.monotonic()
+    now = time.time()
     out = []
     with _proxy_lock:
+        _load_proxy_info()
         for i, url in enumerate(AMAZON_PROXIES):
             st = _pinfo(url)
             cd = max(0.0, st["cooldown_until"] - now)

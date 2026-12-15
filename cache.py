@@ -86,9 +86,43 @@ def _db():
         "expires_at REAL NOT NULL)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_api_cache_exp ON api_cache(expires_at)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS kv_state ("
+        "key TEXT PRIMARY KEY, "
+        "value TEXT NOT NULL, "
+        "updated_at REAL NOT NULL)"
+    )
     conn.commit()
     _conn = conn
     return _conn
+
+
+def kv_get(key, default=None):
+    """Read a JSON-serialized shared state object from SQLite (safe across Passenger workers)."""
+    try:
+        with _lock:
+            row = _db().execute("SELECT value FROM kv_state WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                return default
+            return json.loads(row[0])
+    except Exception:
+        return default
+
+
+def kv_set(key, obj):
+    """Persist a JSON-serialized shared state object to SQLite (safe across Passenger workers)."""
+    try:
+        raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        now = time.time()
+        with _lock:
+            db = _db()
+            db.execute(
+                "INSERT OR REPLACE INTO kv_state (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, raw, now),
+            )
+            db.commit()
+    except Exception:
+        pass
 
 
 def make_key(path, params):
