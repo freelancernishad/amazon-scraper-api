@@ -74,6 +74,7 @@ _cooldown_until = {}       # node_url -> wall-clock unix timestamp (time.time())
 _online = {}               # node_url -> bool
 _last_probe = 0.0          # wall-clock unix timestamp
 _last_amazon_check = 0.0   # wall-clock unix timestamp
+_check_started_at = 0.0    # wall-clock unix timestamp while check_all_amazon is running
 _probe_started = False
 _stats = {}                # node_url -> {ok, fail, last_error, latency_ms, amazon_latency_ms}
 _local_cooldown_until = 0.0
@@ -86,7 +87,7 @@ _local_stats = {
 def _load_state_locked():
     """Load shared cluster state from SQLite so all cPanel Passenger worker
     processes see the exact same cooldowns, online states, and speeds."""
-    global _last_probe, _last_amazon_check, _local_cooldown_until
+    global _last_probe, _last_amazon_check, _local_cooldown_until, _check_started_at
     saved = cache.kv_get("worker_pool_state")
     if not isinstance(saved, dict):
         return
@@ -104,6 +105,7 @@ def _load_state_locked():
     _local_cooldown_until = float(saved.get("local_cooldown_until") or 0.0)
     _last_probe = float(saved.get("last_probe") or 0.0)
     _last_amazon_check = float(saved.get("last_amazon_check") or 0.0)
+    _check_started_at = float(saved.get("check_started_at") or 0.0)
 
 
 def _save_state_locked():
@@ -115,6 +117,7 @@ def _save_state_locked():
         "local_cooldown_until": _local_cooldown_until,
         "last_probe": _last_probe,
         "last_amazon_check": _last_amazon_check,
+        "check_started_at": _check_started_at,
     })
 
 
@@ -440,31 +443,38 @@ def probe_proxy_amazon(idx, asin=None, attempts=2):
 def check_all_amazon(asin=None):
     """Run a live lightweight Amazon check across cPanel (local), each proxy,
     and all worker nodes in parallel. Updates active/offline/cooldown states & speeds."""
-    global _last_amazon_check, _last_probe
+    global _last_amazon_check, _last_probe, _check_started_at
     asin = (asin or AMAZON_CHECK_ASIN).upper()
     with _amz_check_lock:
-        tasks = (
-            [("local", None)]
-            + [("proxy", i) for i in range(len(config.AMAZON_PROXIES))]
-            + [("worker", u) for u in NODES]
-        )
-
-        def _run(item):
-            kind, arg = item
-            if kind == "local":
-                return probe_local_amazon(asin)
-            if kind == "proxy":
-                return probe_proxy_amazon(arg, asin)
-            return _probe_worker_amazon(arg, asin)
-
-        with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
-            results = list(pool.map(_run, tasks))
-        now = time.time()
         with _lock:
             _load_state_locked()
-            _last_amazon_check = now
-            _last_probe = now
+            _check_started_at = time.time()
             _save_state_locked()
+        try:
+            tasks = (
+                [("local", None)]
+                + [("proxy", i) for i in range(len(config.AMAZON_PROXIES))]
+                + [("worker", u) for u in NODES]
+            )
+
+            def _run(item):
+                kind, arg = item
+                if kind == "local":
+                    return probe_local_amazon(asin)
+                if kind == "proxy":
+                    return probe_proxy_amazon(arg, asin)
+                return _probe_worker_amazon(arg, asin)
+
+            with ThreadPoolExecutor(max_workers=min(10, len(tasks))) as pool:
+                results = list(pool.map(_run, tasks))
+        finally:
+            now = time.time()
+            with _lock:
+                _load_state_locked()
+                _last_amazon_check = now
+                _last_probe = now
+                _check_started_at = 0.0
+                _save_state_locked()
         return {
             "checked_asin": asin,
             "results": results,
@@ -696,6 +706,12 @@ def status(refresh=True):
             "last_error": _local_stats["last_error"],
         }
         proxies_info = config.proxy_statuses()
+        in_progress = _check_started_at > 0 and (now - _check_started_at) < 90.0
+        if refresh and not in_progress and (_last_amazon_check == 0.0 or (now - _last_amazon_check) >= AMAZON_CHECK_INTERVAL):
+            _check_started_at = now
+            _save_state_locked()
+            in_progress = True
+            threading.Thread(target=check_all_amazon, name="auto-amazon-check", daemon=True).start()
         age = round(now - _last_amazon_check, 1) if _last_amazon_check > 0 else None
         next_in = round(max(0.0, (_last_amazon_check + AMAZON_CHECK_INTERVAL) - now), 1) if _last_amazon_check > 0 else 0.0
         next_ping_in = round(max(0.0, (_last_probe + HEALTH_INTERVAL) - now), 1) if _last_probe > 0 else 0.0
@@ -707,6 +723,7 @@ def status(refresh=True):
             "proxy_cooldown_seconds": int(config.PROXY_COOLDOWN_SECONDS),
             "health_interval_s": int(HEALTH_INTERVAL),
             "amazon_check_interval_s": int(AMAZON_CHECK_INTERVAL),
+            "check_in_progress": in_progress,
             "last_amazon_check_at": _fmt_ts(_last_amazon_check) if _last_amazon_check > 0 else None,
             "last_amazon_check_ago_s": age,
             "next_check_in_s": next_in,

@@ -1259,7 +1259,7 @@ async function openOverviewView(silent = false) {
         <div class="kpi-card">
           <div class="kpi-label">Check Schedule &amp; Uptime</div>
           <div class="kpi-val">${fmtDuration(ov.uptime_seconds)}</div>
-          <div class="kpi-sub">Last check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at.slice(11)) : "not yet"} · Next in: ${w.next_check_in_s !== undefined ? cdSpan(w.next_check_in_s, "", "", "due now") : "—"}</div>
+          <div class="kpi-sub">Last check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at.slice(11)) : "not yet"} · Next in: ${w.check_in_progress ? '<span style="color:#fbbf24;">Checking now…</span>' : (w.next_check_in_s !== undefined ? cdSpan(w.next_check_in_s, "", "", "Checking now…") : "—")}</div>
         </div>
       </div>
 
@@ -1363,8 +1363,12 @@ async function openServersView(silent = false) {
     const nodes = w.nodes || [];
     updateSidebarBadges(w);
 
+    const checkBusy = Boolean(w.check_in_progress);
     const nextFullS = w.next_check_in_s !== undefined ? w.next_check_in_s : (w.amazon_check_interval_s || 600);
     const nextPingS = w.next_ping_in_s !== undefined ? w.next_ping_in_s : (w.health_interval_s || 30);
+    const fullCheckLabel = checkBusy
+      ? `<span style="color:#fbbf24;">Checking now…</span>`
+      : cdSpan(nextFullS, "", "", "Checking now…");
 
     const directCards = [
       {
@@ -1382,7 +1386,7 @@ async function openServersView(silent = false) {
           local.blocked_since ? `Blocked since: ${local.blocked_since.slice(11)}` : "",
         ].filter(Boolean),
         recheckHtml: local.state === "cooldown"
-          ? `Recheck in: ${cdSpan(Math.min(nextFullS || 600, Math.max(0, (local.cooldown_remaining_s || 0) - 60)), "", "", "due now")}`
+          ? (checkBusy ? "Checking now…" : `Recheck in: ${cdSpan(Math.min(nextFullS, Math.max(0, (local.cooldown_remaining_s || 0) - 60)), "", "", "Checking now…")}`)
           : "",
         err: local.last_error,
       },
@@ -1391,8 +1395,8 @@ async function openServersView(silent = false) {
     const proxyCards = proxies.map((p) => {
       let recheckHtml = "";
       if (p.state === "offline" || p.state === "cooldown") {
-        const soonest = Math.min(nextFullS || 600, p.cooldown_remaining_s || nextFullS || 600);
-        recheckHtml = `Recheck in: ${cdSpan(soonest, "", "", "due now")}`;
+        const soonest = Math.min(nextFullS, p.cooldown_remaining_s || nextFullS);
+        recheckHtml = checkBusy ? "Checking now…" : `Recheck in: ${cdSpan(soonest, "", "", "Checking now…")}`;
       }
       return {
         target: p.id,
@@ -1415,10 +1419,12 @@ async function openServersView(silent = false) {
     const workerCards = nodes.map((n) => {
       let recheckHtml = "";
       if (n.state === "offline") {
-        recheckHtml = `Online ping in: ${cdSpan(nextPingS, "", "", "now")} · Full check in: ${cdSpan(nextFullS, "", "", "due now")}`;
+        recheckHtml = checkBusy
+          ? "Checking now…"
+          : `Online ping in: ${cdSpan(nextPingS, "", "", "now")} · Full check in: ${cdSpan(nextFullS, "", "", "Checking now…")}`;
       } else if (n.state === "cooldown") {
-        const soonest = Math.min(nextFullS || 600, Math.max(0, (n.cooldown_remaining_s || 0) - 60));
-        recheckHtml = `Recheck in: ${cdSpan(soonest, "", "", "due now")}`;
+        const soonest = Math.min(nextFullS, Math.max(0, (n.cooldown_remaining_s || 0) - 60));
+        recheckHtml = checkBusy ? "Checking now…" : `Recheck in: ${cdSpan(soonest, "", "", "Checking now…")}`;
       }
       return {
         target: n.url,
@@ -1459,7 +1465,7 @@ async function openServersView(silent = false) {
       <div class="header-row" style="margin-bottom: 18px;">
         <div>
           <h2 class="ep-title">Servers, Proxies &amp; Cooldown Status</h2>
-          <p class="ep-summary">All states persisted in SQLite DB · Last full check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at) : "not yet"} · Next full check in: <strong style="color:#fbbf24;">${cdSpan(nextFullS, "", "", "due now")}</strong> (Offline ping: every ${w.health_interval_s || 30}s · Cooldown: cPanel ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / Proxy ${Math.round((w.proxy_cooldown_seconds || 1800) / 60)}m / Workers ${Math.round((w.worker_cooldown_seconds || 900) / 60)}m)</p>
+          <p class="ep-summary">All states persisted in SQLite DB · Last full check: ${w.last_amazon_check_at ? escHtml(w.last_amazon_check_at) : "not yet"} · Next full check in: <strong style="color:#fbbf24;">${fullCheckLabel}</strong> (Offline ping: every ${w.health_interval_s || 30}s · Cooldown: cPanel ${Math.round((w.local_cooldown_seconds || 1800) / 60)}m / Proxy ${Math.round((w.proxy_cooldown_seconds || 1800) / 60)}m / Workers ${Math.round((w.worker_cooldown_seconds || 900) / 60)}m)</p>
         </div>
         <div class="btn-row">
           <button type="button" id="sv-check-btn" class="primary">Run Full Amazon Check</button>
@@ -1511,6 +1517,9 @@ async function openServersView(silent = false) {
       btn.onclick = () => testNodeTarget(card.target, btn, outEl, badgeEl, errEl);
     });
     stopAutoRefresh();
+    if (checkBusy) {
+      setTimeout(() => { if (ACTIVE_VIEW === "servers") openServersView(true); }, 6000);
+    }
   } catch (err) {
     main.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Servers &amp; Cooldowns</h2><span class="status-pill status-err">Failed to load /health</span></div></div>`;
   }
