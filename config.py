@@ -15,6 +15,7 @@ Everything else below is a plain constant with a working default — edit it
 here if you need to.
 """
 import os
+import threading
 
 PORT = int(os.environ.get("PORT", "8000"))
 
@@ -22,7 +23,28 @@ PORT = int(os.environ.get("PORT", "8000"))
 MAX_RETRIES = 3
 RETRY_BACKOFF = 2          # seconds, multiplied by the attempt number
 
-AMAZON_PROXY = os.environ.get("AMAZON_PROXY") or None
+# Supports a single proxy URL OR multiple comma-separated proxy URLs
+# (rotates round-robin on every new session and every block retry).
+_RAW_PROXY = os.environ.get("AMAZON_PROXY") or ""
+AMAZON_PROXIES = [p.strip().rstrip("/") for p in _RAW_PROXY.split(",") if p.strip()]
+AMAZON_PROXY = AMAZON_PROXIES[0] if AMAZON_PROXIES else None
+
+_proxy_lock = threading.Lock()
+_proxy_idx = 0
+
+
+def next_amazon_proxy():
+    """Return the next proxy URL in round-robin order (None when no proxy is set)."""
+    global _proxy_idx
+    if not AMAZON_PROXIES:
+        return None
+    if len(AMAZON_PROXIES) == 1:
+        return AMAZON_PROXIES[0]
+    with _proxy_lock:
+        proxy = AMAZON_PROXIES[_proxy_idx % len(AMAZON_PROXIES)]
+        _proxy_idx += 1
+        return proxy
+
 
 # With a proxy set, every session goes through it (the package asks for a
 # per-country exit; one proxy serves them all). Without it: direct.
@@ -36,18 +58,18 @@ AMAZON_DATACENTER_FAILURES = 2   # failures before a marketplace moves to the fa
 
 
 def amazon_country_proxy(country):
-    """The proxy for a session (None = direct)."""
-    return AMAZON_PROXY
+    """The next proxy for a session (None = direct)."""
+    return next_amazon_proxy()
 
 
 def amazon_datacenter_proxy():
-    """The datacenter exit (the hosted service's default); here AMAZON_PROXY."""
-    return AMAZON_PROXY
+    """The datacenter exit (the hosted service's default); here next AMAZON_PROXY."""
+    return next_amazon_proxy()
 
 
 def amazon_fallback_proxy(country):
     """The proxy a marketplace moves to after repeated blocks (None = none)."""
-    return AMAZON_PROXY
+    return next_amazon_proxy()
 
 
 # ---- added by the sync: defaults for a direct run ----

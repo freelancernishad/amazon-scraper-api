@@ -321,6 +321,7 @@ def status(refresh=True):
             "state": "cooldown" if local_cd > 0 else "healthy",
             "cooldown_remaining_s": round(local_cd, 1),
             "proxy_configured": bool(config.AMAZON_PROXY),
+            "proxy_count": len(config.AMAZON_PROXIES),
             "ok": _local_stats["ok"],
             "fail": _local_stats["fail"],
             "last_error": _local_stats["last_error"],

@@ -1069,7 +1069,7 @@ async function loadClusterStatus() {
       state: local.state || "healthy",
       cd: local.cooldown_remaining_s || 0,
       meta: [
-        local.proxy_configured ? "Proxy: ON" : "Direct IP",
+        local.proxy_configured ? `Proxy: ON (${local.proxy_count || 1})` : "Direct IP",
         `OK: ${local.ok || 0}`,
         `Fail: ${local.fail || 0}`,
       ],
