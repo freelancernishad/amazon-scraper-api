@@ -1086,7 +1086,7 @@ def product_page(html_text, site):
     videos = _videos(html_text)
     aplus_raw = first_text(doc, "#aplus_feature_div, #aplus")
     if aplus_raw:
-        aplus_raw = re.sub(r"\bVisit the [^.|\n]{1,60} Store\b", " ", aplus_raw, flags=re.I)
+        aplus_raw = re.sub(r"\bVisit the(?:\s+[^.|\n]{1,60})?\s+Store\b", " ", aplus_raw, flags=re.I)
         aplus_raw = re.sub(r"\b(?:Previous page|Next page)\b", " ", aplus_raw, flags=re.I)
         aplus_raw = clean(aplus_raw)
     aplus_clean = aplus_raw if aplus_raw and len(aplus_raw) > 60 else None
