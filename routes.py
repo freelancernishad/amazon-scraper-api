@@ -42,7 +42,65 @@ def _load_req_metrics_locked():
                 _RECENT_REQUESTS.append(item)
 
 
-def _record_request(path, status_code, latency_ms, cache_state, served_by):
+def _safe_request_headers():
+    out = {}
+    try:
+        for k, v in request.headers.items():
+            kl = str(k).lower()
+            if kl in ("cookie", "authorization", "proxy-authorization"):
+                out[k] = "[redacted]"
+            else:
+                out[k] = str(v)
+    except Exception:
+        pass
+    return out
+
+
+def _safe_response_headers():
+    out = {}
+    try:
+        for k, v in response.headers.items():
+            if str(k).lower() == "set-cookie":
+                out[k] = "[redacted]"
+            else:
+                out[k] = str(v)
+    except Exception:
+        pass
+    return out
+
+
+def _client_ip():
+    try:
+        return (
+            request.get_header("CF-Connecting-IP")
+            or (request.get_header("X-Forwarded-For") or "").split(",")[0].strip()
+            or request.environ.get("REMOTE_ADDR")
+            or ""
+        )
+    except Exception:
+        return ""
+
+
+def _record_request(path, status_code, latency_ms, cache_state, served_by, response_body=""):
+    log_id = None
+    try:
+        log_id = cache.log_request(
+            method=request.method,
+            path=path,
+            query_string=request.query_string or "",
+            full_url=request.url or path,
+            status=status_code,
+            cache_state=cache_state,
+            served_by=served_by,
+            latency_ms=latency_ms,
+            client_ip=_client_ip(),
+            request_headers=_safe_request_headers(),
+            query_params=query_dict(),
+            response_headers=_safe_response_headers(),
+            response_body=response_body or "",
+        )
+    except Exception:
+        log_id = None
     with _METRICS_LOCK:
         _load_req_metrics_locked()
         _REQ_METRICS["total"] += 1
@@ -51,8 +109,10 @@ def _record_request(path, status_code, latency_ms, cache_state, served_by):
         else:
             _REQ_METRICS["error"] += 1
         _RECENT_REQUESTS.appendleft({
+            "id": log_id,
             "time": time.strftime("%H:%M:%S", time.localtime()),
             "path": path,
+            "query_string": (request.query_string or "")[:120],
             "status": status_code,
             "latency_ms": round(latency_ms),
             "cache": cache_state,
@@ -110,8 +170,9 @@ def handle(schema, impl, paginated):
 
     data, error = load_query(schema, raw)
     if error:
-        _record_request(request.path, 400, (time.perf_counter() - req_t0) * 1000, "BYPASS", "validation")
-        return json_response(error, 400)
+        err_body = json_response(error, 400)
+        _record_request(request.path, 400, (time.perf_counter() - req_t0) * 1000, "BYPASS", "validation", err_body)
+        return err_body
 
     cache_key = cache.make_key(request.path, data)
     ttl = cache.ttl_for(request.path)
@@ -122,7 +183,7 @@ def handle(schema, impl, paginated):
             response.content_type = "application/json"
             response.set_header("X-Cache", "HIT")
             response.set_header("X-Served-By", "cache")
-            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "HIT", "cache")
+            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "HIT", "cache", cached_body)
             return cached_body
 
     is_router_hop = bool(request.get_header(worker_pool.ROUTER_HOP_HEADER))
@@ -165,19 +226,21 @@ def handle(schema, impl, paginated):
     if not can_route:
         res = _run_local()
         if res[0] == "client_error":
-            _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
+            _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local", res[1])
             return res[1]
         if res[0] == "blocked":
             _, err_msg, is_blk = res
             msg = f"amazon blocked the request, retry later: {err_msg}" if is_blk else f"amazon request failed: {err_msg}"
-            _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
-            return json_response({"error": msg}, 502)
+            err_body = json_response({"error": msg}, 502)
+            _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "local", err_body)
+            return err_body
         _, body, store_in_cache, _ms = res
+        served_label = config.describe_recent_egress(req_t0)
         response.set_header("X-Cache", "MISS")
-        response.set_header("X-Served-By", "local")
+        response.set_header("X-Served-By", served_label)
         if store_in_cache and ttl > 0:
             cache.set(cache_key, body, ttl)
-        _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
+        _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", served_label, body)
         return body
 
     # Multi-node fastest-healthy-first routing (skips offline & cooldown servers completely)
@@ -187,7 +250,7 @@ def handle(schema, impl, paginated):
         if target == "local":
             res = _run_local()
             if res[0] == "client_error":
-                _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
+                _record_request(request.path, response.status_code, (time.perf_counter() - req_t0) * 1000, "MISS", "local", res[1])
                 return res[1]
             if res[0] == "blocked":
                 _, err_msg, _is_blk = res
@@ -205,7 +268,7 @@ def handle(schema, impl, paginated):
             response.set_header("X-Served-By", served_label)
             if store_in_cache and ttl > 0:
                 cache.set(cache_key, body, ttl)
-            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", served_label)
+            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", served_label, body)
             return body
         else:
             forwarded = worker_pool.forward_one(target, request.path, request.query_string)
@@ -217,12 +280,13 @@ def handle(schema, impl, paginated):
                 response.set_header("X-Served-By", served_by)
                 if f_status == 200 and ttl > 0:
                     cache.set(cache_key, f_body, ttl)
-                _record_request(request.path, f_status, (time.perf_counter() - req_t0) * 1000, "MISS", served_by)
+                _record_request(request.path, f_status, (time.perf_counter() - req_t0) * 1000, "MISS", served_by, f_body)
                 return f_body
 
     response.set_header("X-Served-By", "none")
-    _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "none")
-    return json_response({"error": last_error}, 502)
+    err_body = json_response({"error": last_error}, 502)
+    _record_request(request.path, 502, (time.perf_counter() - req_t0) * 1000, "MISS", "none", err_body)
+    return err_body
 
 
 ENDPOINTS = [
@@ -969,6 +1033,41 @@ def admin_import_settings():
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/health/logs", method="GET")
+def health_logs():
+    """Paginated API request logs stored in SQLite (newest first)."""
+    raw = query_dict()
+    try:
+        page = int(raw.get("page") or 1)
+    except Exception:
+        page = 1
+    try:
+        per_page = int(raw.get("per_page") or 25)
+    except Exception:
+        per_page = 25
+    q = (raw.get("q") or "").strip() or None
+    st = (raw.get("status") or "").strip().lower() or None
+    ch = (raw.get("cache") or "").strip().upper() or None
+    return json_response(cache.list_request_logs(page=page, per_page=per_page, q=q, status_filter=st, cache_filter=ch))
+
+
+@route("/health/logs/<log_id:int>", method="GET")
+def health_log_detail(log_id):
+    """Full request & response details (headers, query params, response body) for one log entry."""
+    item = cache.get_request_log(log_id)
+    if not item:
+        return json_response({"error": "Log entry not found"}, 404)
+    return json_response(item)
+
+
+@route("/admin/logs/clear", method="POST")
+def admin_clear_logs():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    cache.clear_request_logs()
+    return json_response({"ok": True})
 
 
 @route("/docs", method="GET")
