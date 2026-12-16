@@ -915,6 +915,61 @@ def admin_reset_settings():
     return json_response({"ok": True, "settings": _current_settings_payload()})
 
 
+@route("/admin/settings/export", method="GET")
+def admin_export_settings():
+    """Export full live config (nodes, proxies, names, disabled lists, env settings) as JSON."""
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
+    return json_response({
+        "ok": True,
+        "backup": {
+            "format": "amazon-scraper-settings-v1",
+            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            "worker_nodes": list(worker_pool.NODES),
+            "disabled_nodes": d_nodes,
+            "node_names": n_names,
+            "amazon_proxies": list(config.AMAZON_PROXIES),
+            "disabled_proxies": d_proxies,
+            "proxy_names": p_names,
+            "local_cooldown_seconds": int(worker_pool.LOCAL_COOLDOWN_SECONDS),
+            "worker_cooldown_seconds": int(worker_pool.WORKER_COOLDOWN_SECONDS),
+            "proxy_cooldown_seconds": int(config.PROXY_COOLDOWN_SECONDS),
+            "amazon_check_interval": int(worker_pool.AMAZON_CHECK_INTERVAL),
+            "worker_health_timeout": int(worker_pool.HEALTH_TIMEOUT),
+            "amazon_check_asin": worker_pool.AMAZON_CHECK_ASIN,
+            "worker_fallback_local": bool(worker_pool.FALLBACK_LOCAL),
+        },
+    })
+
+
+@route("/admin/settings/import", method="POST")
+def admin_import_settings():
+    """Import a previously exported JSON backup and apply live across all processes."""
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    body = _json_body()
+    backup = body.get("backup") if isinstance(body.get("backup"), dict) else body
+    if not isinstance(backup, dict):
+        return json_response({"ok": False, "error": "Invalid JSON backup object."}, 400)
+    allowed_keys = (
+        "worker_nodes", "disabled_nodes", "node_names",
+        "amazon_proxies", "disabled_proxies", "proxy_names",
+        "local_cooldown_seconds", "worker_cooldown_seconds", "proxy_cooldown_seconds",
+        "amazon_check_interval", "worker_health_timeout", "amazon_check_asin", "worker_fallback_local",
+    )
+    payload = {k: backup[k] for k in allowed_keys if k in backup}
+    if not payload:
+        return json_response({"ok": False, "error": "No valid settings fields found in imported JSON."}, 400)
+    admin_auth.save_runtime_settings(payload)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
 @route("/docs", method="GET")
 @route("/docs/", method="GET")
 def docs_page():

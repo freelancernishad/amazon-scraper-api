@@ -1695,12 +1695,28 @@ async function openSettingsView(flashMsg = null) {
           <p class="ep-summary">Signed in as <strong>${escHtml(auth.username || "admin")}</strong> · Changes apply live across all cPanel processes instantly (no restart needed).</p>
         </div>
         <div class="btn-row">
+          <button type="button" id="st-export-btn" class="primary">Export / Copy All</button>
+          <button type="button" id="st-import-toggle-btn">Import JSON</button>
           <button type="button" id="st-reset-btn">Reset to Env Defaults</button>
           <button type="button" id="st-logout-btn" class="btn-danger">Logout</button>
         </div>
       </div>
 
       <div id="settings-toast" class="toast-msg"></div>
+
+      <section id="backup-card" class="cluster-card" style="display:none;">
+        <div class="card-head">
+          <h2>Export / Import All Settings (JSON Backup)</h2>
+          <button type="button" id="bk-close-btn">Close</button>
+        </div>
+        <p style="margin:0 0 10px; font-size:12.5px; color:var(--muted);">Copy this JSON to back up all Worker Nodes, Proxies, Names, ON/OFF states, and Env settings — or paste a backup JSON below and click <strong>Apply Import Live</strong>.</p>
+        <textarea id="bk-textarea" rows="10" style="width:100%; background:var(--bg); border:1px solid var(--border); color:var(--text); font-family:var(--mono); font-size:12px; padding:10px; border-radius:6px; outline:none;" placeholder="Paste exported JSON backup here…"></textarea>
+        <div class="btn-row" style="margin-top:10px;">
+          <button type="button" id="bk-copy-btn">Copy JSON</button>
+          <button type="button" id="bk-download-btn">Download .json</button>
+          <button type="button" id="bk-apply-btn" class="primary">Apply Import Live</button>
+        </div>
+      </section>
 
       <section class="cluster-card">
         <div class="card-head">
@@ -1803,6 +1819,62 @@ async function openSettingsView(flashMsg = null) {
     document.getElementById("st-logout-btn").onclick = async () => {
       await fetch("/admin/auth/logout", { method: "POST" });
       openSettingsView();
+    };
+    const bkCard = document.getElementById("backup-card");
+    const bkArea = document.getElementById("bk-textarea");
+    document.getElementById("bk-close-btn").onclick = () => { bkCard.style.display = "none"; };
+    document.getElementById("st-export-btn").onclick = async () => {
+      const r = await fetch("/admin/settings/export");
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Export failed", false);
+      const txt = JSON.stringify(d.backup, null, 2);
+      bkArea.value = txt;
+      bkCard.style.display = "block";
+      try {
+        await navigator.clipboard.writeText(txt);
+        showSettingsToast("All settings exported & copied to clipboard!", true);
+      } catch (_) {
+        showSettingsToast("Export ready below — click Copy JSON.", true);
+      }
+    };
+    document.getElementById("st-import-toggle-btn").onclick = () => {
+      bkCard.style.display = "block";
+      bkArea.value = "";
+      bkArea.focus();
+    };
+    document.getElementById("bk-copy-btn").onclick = async () => {
+      if (!bkArea.value.trim()) return;
+      try {
+        await navigator.clipboard.writeText(bkArea.value);
+        showSettingsToast("Copied JSON to clipboard!", true);
+      } catch (_) {
+        bkArea.select();
+        document.execCommand("copy");
+        showSettingsToast("Copied JSON!", true);
+      }
+    };
+    document.getElementById("bk-download-btn").onclick = () => {
+      if (!bkArea.value.trim()) return;
+      const blob = new Blob([bkArea.value], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `amazon-scraper-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+    };
+    document.getElementById("bk-apply-btn").onclick = async () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(bkArea.value.trim());
+      } catch (err) {
+        return showSettingsToast("Invalid JSON format: " + err.message, false);
+      }
+      if (!confirm("Overwrite current Nodes, Proxies, Names & Env settings with this imported JSON?")) return;
+      const r = await fetch("/admin/settings/import", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed),
+      });
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Import failed", false);
+      openSettingsView("Backup imported & applied live across all processes!");
     };
     document.getElementById("st-reset-btn").onclick = async () => {
       if (!confirm("Reset all UI overrides and revert to cPanel environment variables?")) return;
