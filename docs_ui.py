@@ -761,6 +761,18 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .modal-box { width: 100%; max-width: 480px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
   .modal-box h3 { margin: 0 0 6px; font-size: 16px; }
   .modal-box p { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+  .inspect-box { width: 100%; max-width: 920px; max-height: 88vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65); }
+  .inspect-head { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--panel-2); }
+  .inspect-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+  .inspect-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .inspect-kv-item { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px; }
+  .inspect-kv-item .lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 3px; }
+  .inspect-kv-item .val { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .inspect-pre { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; max-height: 46vh; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .logs-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .logs-toolbar input, .logs-toolbar select { background: var(--panel); border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 6px; font-size: 12.5px; outline: none; }
+  .logs-toolbar input { flex: 1; min-width: 200px; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -779,6 +791,10 @@ DOCS_HTML = r"""<!DOCTYPE html>
         <span>Servers &amp; Cooldowns</span>
         <span class="pill" id="menu-cd-badge">Test</span>
       </button>
+      <button type="button" id="menu-logs" class="menu-btn">
+        <span>Request Logs</span>
+        <span class="pill" id="menu-logs-badge">All</span>
+      </button>
       <button type="button" id="menu-settings" class="menu-btn">
         <span>Admin Settings</span>
         <span class="pill" id="menu-auth-badge">Auth</span>
@@ -793,6 +809,23 @@ DOCS_HTML = r"""<!DOCTYPE html>
   <main class="main">
     <div id="main"><p style="color: var(--muted)">Loading…</p></div>
   </main>
+</div>
+
+<div id="log-inspect-modal" class="modal-backdrop">
+  <div class="inspect-box">
+    <div class="inspect-head">
+      <div>
+        <strong id="li-title" style="font-size:15px;">Request Inspector</strong>
+        <span id="li-sub" style="font-size:12px; color:var(--muted); margin-left:8px;"></span>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="li-copy-url">Copy URL</button>
+        <button type="button" id="li-copy-body">Copy Response</button>
+        <button type="button" id="li-close">Close</button>
+      </div>
+    </div>
+    <div id="li-body" class="inspect-body">Loading…</div>
+  </div>
 </div>
 
 <script>
@@ -1129,9 +1162,11 @@ function startAutoRefresh(fn) {
 function updateMenuHighlight() {
   const mOv = document.getElementById("menu-overview");
   const mSv = document.getElementById("menu-servers");
+  const mLg = document.getElementById("menu-logs");
   const mSt = document.getElementById("menu-settings");
   if (mOv) mOv.classList.toggle("active", ACTIVE_VIEW === "overview");
   if (mSv) mSv.classList.toggle("active", ACTIVE_VIEW === "servers");
+  if (mLg) mLg.classList.toggle("active", ACTIVE_VIEW === "logs");
   if (mSt) mSt.classList.toggle("active", ACTIVE_VIEW === "settings");
 }
 
@@ -1368,12 +1403,12 @@ async function openOverviewView(silent = false) {
       <section class="cluster-card">
         <div class="card-head">
           <h2>Recent Live Requests (Last ${recent.length})</h2>
-          <span style="font-size: 12px; color: var(--muted)">Real-time log on this server</span>
+          <button type="button" id="ov-all-logs-btn">View All Logs (Paginated) →</button>
         </div>
         <div style="overflow-x: auto;">
           ${recent.length ? `
             <table class="req-table">
-              <thead><tr><th>Time</th><th>Endpoint</th><th>Status</th><th>Cache</th><th>Served By</th><th>Latency</th></tr></thead>
+              <thead><tr><th>Time</th><th>Endpoint</th><th>Status</th><th>Cache</th><th>Served By</th><th>Latency</th><th style="text-align:right;">Details</th></tr></thead>
               <tbody>
                 ${recent.map((r) => `
                   <tr>
@@ -1383,6 +1418,7 @@ async function openOverviewView(silent = false) {
                     <td>${r.cache === "HIT" ? '<span class="status-pill status-ok">HIT</span>' : '<span class="pill paged">MISS</span>'}</td>
                     <td>${escHtml(String(r.served_by || "").replace(/^https?:\/\//, ""))}</td>
                     <td>${r.latency_ms} ms</td>
+                    <td style="text-align:right;">${r.id ? `<button type="button" class="inspect-log-btn" data-id="${r.id}" style="padding:3px 9px; font-size:11.5px;">Inspect</button>` : '<span style="color:var(--muted); font-size:11px;">—</span>'}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -1393,6 +1429,11 @@ async function openOverviewView(silent = false) {
     `;
 
     document.getElementById("ov-refresh-btn").onclick = () => openOverviewView(false);
+    const allLogsBtn = document.getElementById("ov-all-logs-btn");
+    if (allLogsBtn) allLogsBtn.onclick = () => openLogsView(1);
+    main.querySelectorAll(".inspect-log-btn").forEach((b) => {
+      b.onclick = () => openLogInspector(Number(b.getAttribute("data-id")));
+    });
     document.getElementById("goto-servers-btn").onclick = () => openServersView();
     document.getElementById("ov-auto-btn").onclick = () => {
       AUTO_REFRESH = !AUTO_REFRESH;
@@ -2270,9 +2311,242 @@ async function openSettingsView(flashMsg = null) {
   }
 }
 
+let LAST_INSPECT_LOG = null;
+let LOGS_STATE = { page: 1, per_page: 25, q: "", status: "", cache: "" };
+
+function initLogInspectorModal() {
+  const modal = document.getElementById("log-inspect-modal");
+  if (!modal) return;
+  document.getElementById("li-close").onclick = () => { modal.style.display = "none"; };
+  modal.onclick = (e) => { if (e.target === modal) modal.style.display = "none"; };
+  document.getElementById("li-copy-url").onclick = async () => {
+    if (!LAST_INSPECT_LOG || !LAST_INSPECT_LOG.full_url) return;
+    try { await navigator.clipboard.writeText(LAST_INSPECT_LOG.full_url); } catch (_) {}
+  };
+  document.getElementById("li-copy-body").onclick = async () => {
+    if (!LAST_INSPECT_LOG) return;
+    try { await navigator.clipboard.writeText(LAST_INSPECT_LOG.response_body || ""); } catch (_) {}
+  };
+}
+
+async function openLogInspector(logId) {
+  const modal = document.getElementById("log-inspect-modal");
+  const titleEl = document.getElementById("li-title");
+  const subEl = document.getElementById("li-sub");
+  const bodyEl = document.getElementById("li-body");
+  if (!modal) return;
+  titleEl.textContent = `Request #${logId}`;
+  subEl.textContent = "Loading…";
+  bodyEl.innerHTML = `<p style="color:var(--muted);">Loading full request &amp; response details…</p>`;
+  modal.style.display = "flex";
+  try {
+    const resp = await fetch(`/health/logs/${logId}`);
+    const d = await resp.json();
+    if (!resp.ok || d.error) {
+      bodyEl.innerHTML = `<p style="color:var(--red);">${escHtml(d.error || "Failed to load log details")}</p>`;
+      return;
+    }
+    LAST_INSPECT_LOG = d;
+    titleEl.textContent = `${d.method || "GET"} ${d.path}`;
+    subEl.textContent = `#${d.id} · ${d.time}`;
+
+    let formattedBody = d.response_body || "";
+    try {
+      formattedBody = JSON.stringify(JSON.parse(formattedBody), null, 2);
+    } catch (_) {}
+    const sizeKb = ((d.response_size || 0) / 1024).toFixed(1);
+    const reqHdrJson = JSON.stringify(d.request_headers || {}, null, 2);
+    const resHdrJson = JSON.stringify(d.response_headers || {}, null, 2);
+    const qParamsJson = JSON.stringify(d.query_params || {}, null, 2);
+
+    bodyEl.innerHTML = `
+      <div class="inspect-kv">
+        <div class="inspect-kv-item"><div class="lbl">Status</div><div class="val"><span class="status-pill ${d.status < 400 ? "status-ok" : "status-err"}">${d.status}</span></div></div>
+        <div class="inspect-kv-item"><div class="lbl">Cache</div><div class="val">${d.cache === "HIT" ? '<span class="status-pill status-ok">HIT</span>' : `<span class="pill paged">${escHtml(d.cache || "MISS")}</span>`}</div></div>
+        <div class="inspect-kv-item"><div class="lbl">Served By</div><div class="val">${escHtml(d.served_by || "—")}</div></div>
+        <div class="inspect-kv-item"><div class="lbl">Latency / Size</div><div class="val">${d.latency_ms} ms · ${sizeKb} KB</div></div>
+        <div class="inspect-kv-item"><div class="lbl">Client IP</div><div class="val">${escHtml(d.client_ip || "—")}</div></div>
+      </div>
+
+      <div class="inspect-kv-item" style="margin-bottom:14px;">
+        <div class="lbl">Full Request URL</div>
+        <div class="val">${escHtml(d.full_url || d.path)}</div>
+      </div>
+
+      <div class="tab-bar" style="margin-bottom:12px;">
+        <button type="button" class="tab-btn active" data-ltab="resp">Response Body (${sizeKb} KB)</button>
+        <button type="button" class="tab-btn" data-ltab="params">Query / Payload (${Object.keys(d.query_params || {}).length})</button>
+        <button type="button" class="tab-btn" data-ltab="reqh">Request Headers (${Object.keys(d.request_headers || {}).length})</button>
+        <button type="button" class="tab-btn" data-ltab="resh">Response Headers (${Object.keys(d.response_headers || {}).length})</button>
+      </div>
+
+      <pre id="li-tab-resp" class="inspect-pre">${formattedBody ? highlightJson(formattedBody) : '<span style="color:var(--muted)">(empty body)</span>'}</pre>
+      <pre id="li-tab-params" class="inspect-pre" style="display:none;">${highlightJson(qParamsJson)}</pre>
+      <pre id="li-tab-reqh" class="inspect-pre" style="display:none;">${highlightJson(reqHdrJson)}</pre>
+      <pre id="li-tab-resh" class="inspect-pre" style="display:none;">${highlightJson(resHdrJson)}</pre>
+    `;
+
+    bodyEl.querySelectorAll("[data-ltab]").forEach((tb) => {
+      tb.onclick = () => {
+        const key = tb.getAttribute("data-ltab");
+        bodyEl.querySelectorAll("[data-ltab]").forEach((x) => x.classList.toggle("active", x === tb));
+        ["resp", "params", "reqh", "resh"].forEach((k) => {
+          const el = document.getElementById(`li-tab-${k}`);
+          if (el) el.style.display = k === key ? "block" : "none";
+        });
+      };
+    });
+  } catch (err) {
+    bodyEl.innerHTML = `<p style="color:var(--red);">Failed to load log details: ${escHtml(err)}</p>`;
+  }
+}
+
+async function openLogsView(pageOverride = null) {
+  ACTIVE_VIEW = "logs";
+  ACTIVE = null;
+  stopAutoRefresh();
+  updateMenuHighlight();
+  window.location.hash = "#logs";
+  if (SPEC) renderNav(document.getElementById("filter").value);
+  if (pageOverride !== null) LOGS_STATE.page = pageOverride;
+
+  const main = document.getElementById("main");
+  main.innerHTML = `<p style="color: var(--muted)">Loading request logs…</p>`;
+
+  try {
+    const qs = new URLSearchParams({
+      page: String(LOGS_STATE.page),
+      per_page: String(LOGS_STATE.per_page),
+    });
+    if (LOGS_STATE.q) qs.set("q", LOGS_STATE.q);
+    if (LOGS_STATE.status) qs.set("status", LOGS_STATE.status);
+    if (LOGS_STATE.cache) qs.set("cache", LOGS_STATE.cache);
+
+    const [lResp, aResp] = await Promise.all([fetch(`/health/logs?${qs.toString()}`), fetch("/admin/auth/status")]);
+    const data = await lResp.json();
+    const auth = await aResp.json().catch(() => ({ authenticated: false }));
+    const isAdmin = Boolean(auth && auth.authenticated);
+    updateAuthBadge(auth);
+
+    const badge = document.getElementById("menu-logs-badge");
+    if (badge) badge.textContent = String(data.total || 0);
+
+    const items = data.items || [];
+    main.innerHTML = `
+      <div class="header-row" style="margin-bottom: 16px;">
+        <div>
+          <h2 class="ep-title">API Request Logs (${data.total || 0} stored)</h2>
+          <p class="ep-summary">Browse all API calls with pagination &amp; inspect full request headers, query payload, response headers &amp; JSON body.</p>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="lg-refresh-btn" class="primary">Refresh</button>
+          ${isAdmin ? '<button type="button" id="lg-clear-btn" class="btn-danger">Clear Logs</button>' : ""}
+        </div>
+      </div>
+
+      <div class="logs-toolbar">
+        <input id="lg-search" type="text" placeholder="Search endpoint, ASIN, query, proxy, node, IP…" value="${escHtml(LOGS_STATE.q)}" />
+        <select id="lg-status">
+          <option value="" ${LOGS_STATE.status === "" ? "selected" : ""}>All Status</option>
+          <option value="ok" ${LOGS_STATE.status === "ok" ? "selected" : ""}>2xx OK</option>
+          <option value="err" ${LOGS_STATE.status === "err" ? "selected" : ""}>4xx / 5xx Errors</option>
+        </select>
+        <select id="lg-cache">
+          <option value="" ${LOGS_STATE.cache === "" ? "selected" : ""}>All Cache</option>
+          <option value="HIT" ${LOGS_STATE.cache === "HIT" ? "selected" : ""}>Cache HIT</option>
+          <option value="MISS" ${LOGS_STATE.cache === "MISS" ? "selected" : ""}>Cache MISS</option>
+        </select>
+        <select id="lg-per-page">
+          <option value="25" ${LOGS_STATE.per_page === 25 ? "selected" : ""}>25 / page</option>
+          <option value="50" ${LOGS_STATE.per_page === 50 ? "selected" : ""}>50 / page</option>
+          <option value="100" ${LOGS_STATE.per_page === 100 ? "selected" : ""}>100 / page</option>
+        </select>
+        <button type="button" id="lg-apply-btn">Filter</button>
+      </div>
+
+      <section class="cluster-card" style="padding:0; overflow:hidden;">
+        <div style="overflow-x:auto;">
+          ${items.length ? `
+            <table class="req-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Time</th>
+                  <th>Endpoint &amp; Query</th>
+                  <th>Status</th>
+                  <th>Cache</th>
+                  <th>Served By</th>
+                  <th>Latency</th>
+                  <th>Size</th>
+                  <th style="text-align:right;">Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items.map((r) => `
+                  <tr>
+                    <td style="color:var(--muted);">${r.id}</td>
+                    <td style="white-space:nowrap;">${escHtml(r.time)}</td>
+                    <td style="max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(r.path + (r.query_string ? "?" + r.query_string : ""))}">
+                      <strong>${escHtml(r.path)}</strong>${r.query_string ? `<span style="color:var(--muted);">?${escHtml(r.query_string)}</span>` : ""}
+                    </td>
+                    <td><span class="status-pill ${r.status < 400 ? "status-ok" : "status-err"}">${r.status}</span></td>
+                    <td>${r.cache === "HIT" ? '<span class="status-pill status-ok">HIT</span>' : `<span class="pill paged">${escHtml(r.cache || "MISS")}</span>`}</td>
+                    <td style="white-space:nowrap;">${escHtml(String(r.served_by || "").replace(/^https?:\/\//, ""))}</td>
+                    <td style="white-space:nowrap;">${r.latency_ms} ms</td>
+                    <td style="white-space:nowrap; color:var(--muted);">${((r.response_size || 0) / 1024).toFixed(1)} KB</td>
+                    <td style="text-align:right;"><button type="button" class="inspect-log-btn" data-id="${r.id}" style="padding:4px 10px; font-size:11.5px;">Inspect</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          ` : '<p style="padding:18px; margin:0; color:var(--muted);">No matching API request logs found.</p>'}
+        </div>
+        <div class="pager">
+          <span>Page <strong>${data.page}</strong> of <strong>${data.total_pages}</strong> · Total <strong>${data.total}</strong> requests</span>
+          <div class="btn-row">
+            <button type="button" id="lg-prev" ${data.page <= 1 ? "disabled" : ""}>← Prev</button>
+            <button type="button" id="lg-next" ${data.page >= data.total_pages ? "disabled" : ""}>Next →</button>
+          </div>
+        </div>
+      </section>
+    `;
+
+    const applyFilter = () => {
+      LOGS_STATE.q = document.getElementById("lg-search").value.trim();
+      LOGS_STATE.status = document.getElementById("lg-status").value;
+      LOGS_STATE.cache = document.getElementById("lg-cache").value;
+      LOGS_STATE.per_page = Number(document.getElementById("lg-per-page").value) || 25;
+      openLogsView(1);
+    };
+    document.getElementById("lg-apply-btn").onclick = applyFilter;
+    document.getElementById("lg-refresh-btn").onclick = () => openLogsView();
+    document.getElementById("lg-search").onkeydown = (e) => { if (e.key === "Enter") applyFilter(); };
+    document.getElementById("lg-status").onchange = applyFilter;
+    document.getElementById("lg-cache").onchange = applyFilter;
+    document.getElementById("lg-per-page").onchange = applyFilter;
+    document.getElementById("lg-prev").onclick = () => openLogsView(Math.max(1, data.page - 1));
+    document.getElementById("lg-next").onclick = () => openLogsView(Math.min(data.total_pages, data.page + 1));
+    const clrBtn = document.getElementById("lg-clear-btn");
+    if (clrBtn) {
+      clrBtn.onclick = async () => {
+        if (!confirm("Clear all stored request logs?")) return;
+        await fetch("/admin/logs/clear", { method: "POST" });
+        openLogsView(1);
+      };
+    }
+    main.querySelectorAll(".inspect-log-btn").forEach((b) => {
+      b.onclick = () => openLogInspector(Number(b.getAttribute("data-id")));
+    });
+  } catch (err) {
+    main.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Request Logs</h2><span class="status-pill status-err">Failed to load /health/logs</span></div></div>`;
+  }
+}
+
 async function init() {
+  initLogInspectorModal();
   document.getElementById("menu-overview").onclick = () => openOverviewView(false);
   document.getElementById("menu-servers").onclick = () => openServersView(false);
+  document.getElementById("menu-logs").onclick = () => openLogsView(1);
   document.getElementById("menu-settings").onclick = () => openSettingsView();
   fetch("/admin/auth/status").then((r) => r.json()).then(updateAuthBadge).catch(() => {});
   const resp = await fetch("/docs/spec.json");
@@ -2283,6 +2557,8 @@ async function init() {
   const hash = window.location.hash;
   if (hash === "#servers") {
     openServersView(false);
+  } else if (hash === "#logs") {
+    openLogsView(1);
   } else if (hash === "#settings") {
     openSettingsView();
   } else if (hash && hash.startsWith("#/")) {
