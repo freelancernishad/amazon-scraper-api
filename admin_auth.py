@@ -186,6 +186,14 @@ def save_runtime_settings(updates):
                 nodes.append(u)
         merged["worker_nodes"] = nodes
 
+    if "disabled_nodes" in updates:
+        dnodes = []
+        for raw in updates["disabled_nodes"] or []:
+            u = str(raw).strip().rstrip("/")
+            if u and u.startswith(("http://", "https://")) and u not in dnodes:
+                dnodes.append(u)
+        merged["disabled_nodes"] = dnodes
+
     if "amazon_proxies" in updates:
         proxies = []
         for raw in updates["amazon_proxies"] or []:
@@ -193,6 +201,14 @@ def save_runtime_settings(updates):
             if p and p not in proxies:
                 proxies.append(p)
         merged["amazon_proxies"] = proxies
+
+    if "disabled_proxies" in updates:
+        dproxies = []
+        for raw in updates["disabled_proxies"] or []:
+            p = str(raw).strip().rstrip("/")
+            if p and p not in dproxies:
+                dproxies.append(p)
+        merged["disabled_proxies"] = dproxies
 
     for key, lo, hi in (
         ("local_cooldown_seconds", 30, 86400),

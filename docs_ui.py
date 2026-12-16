@@ -1699,14 +1699,21 @@ async function openSettingsView(flashMsg = null) {
 
       <section class="cluster-card">
         <div class="card-head">
-          <h2>Worker Nodes (WORKER_NODES — ${s.worker_nodes.length})</h2>
-          <span style="font-size:12px; color:var(--muted)">PCs, Laptops, or Android Termux nodes via Cloudflare Tunnel</span>
+          <h2>Worker Nodes (${s.worker_nodes.length} Active / ${(s.nodes_items || []).length} Total)</h2>
+          <span style="font-size:12px; color:var(--muted)">Turn OFF to pause without deleting, or Edit URL live</span>
         </div>
         <div id="nodes-list">
-          ${s.worker_nodes.length ? s.worker_nodes.map((u) => `
-            <div class="list-item">
-              <span>${escHtml(u)}</span>
-              <button type="button" class="btn-danger rm-node-btn" data-url="${escHtml(u)}">Remove</button>
+          ${(s.nodes_items || []).length ? (s.nodes_items || []).map((n) => `
+            <div class="list-item" style="${n.enabled ? "" : "opacity:0.55;"}">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                <span class="status-pill ${n.enabled ? "status-ok" : "status-err"}">${n.enabled ? "ON" : "OFF"}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis;">${escHtml(n.url)}</span>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="toggle-node-btn" data-url="${escHtml(n.url)}">${n.enabled ? "Turn OFF" : "Turn ON"}</button>
+                <button type="button" class="edit-node-btn" data-url="${escHtml(n.url)}">Edit</button>
+                <button type="button" class="btn-danger rm-node-btn" data-url="${escHtml(n.url)}">Remove</button>
+              </div>
             </div>
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No worker nodes configured yet.</p>'}
         </div>
@@ -1718,14 +1725,21 @@ async function openSettingsView(flashMsg = null) {
 
       <section class="cluster-card">
         <div class="card-head">
-          <h2>Configured Proxies (AMAZON_PROXY — ${s.proxies.length})</h2>
-          <span style="font-size:12px; color:var(--muted)">Passwords are always masked in UI &amp; logs</span>
+          <h2>Configured Proxies (${s.proxies.filter((p) => p.enabled !== false).length} Active / ${s.proxies.length} Total)</h2>
+          <span style="font-size:12px; color:var(--muted)">Turn OFF to pause without deleting · Passwords stay masked</span>
         </div>
         <div id="proxies-list">
-          ${s.proxies.length ? s.proxies.map((p) => `
-            <div class="list-item">
-              <span>#${p.index + 1} · ${escHtml(p.masked)}</span>
-              <button type="button" class="btn-danger rm-proxy-btn" data-idx="${p.index}">Remove</button>
+          ${s.proxies.length ? s.proxies.map((p, i) => `
+            <div class="list-item" style="${p.enabled !== false ? "" : "opacity:0.55;"}">
+              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                <span class="status-pill ${p.enabled !== false ? "status-ok" : "status-err"}">${p.enabled !== false ? "ON" : "OFF"}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis;">#${i + 1} · ${escHtml(p.masked)}</span>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="toggle-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">${p.enabled !== false ? "Turn OFF" : "Turn ON"}</button>
+                <button type="button" class="edit-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}" data-masked="${escHtml(p.masked)}">Edit</button>
+                <button type="button" class="btn-danger rm-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">Remove</button>
+              </div>
             </div>
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No proxies configured yet.</p>'}
         </div>
@@ -1798,6 +1812,31 @@ async function openSettingsView(flashMsg = null) {
       if (!d.ok) return showSettingsToast(d.error || "Failed to add node", false);
       openSettingsView(`Added worker node: ${url}`);
     };
+    main.querySelectorAll(".toggle-node-btn").forEach((b) => {
+      b.onclick = async () => {
+        const url = b.getAttribute("data-url");
+        const r = await fetch("/admin/nodes/toggle", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Toggle failed", false);
+        openSettingsView(`Worker node ${url} turned ${d.enabled ? "ON" : "OFF"}!`);
+      };
+    });
+    main.querySelectorAll(".edit-node-btn").forEach((b) => {
+      b.onclick = async () => {
+        const oldUrl = b.getAttribute("data-url");
+        const newUrl = prompt("Edit Worker Node URL:", oldUrl);
+        if (!newUrl || newUrl.trim() === oldUrl) return;
+        const r = await fetch("/admin/nodes/edit", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ old_url: oldUrl, new_url: newUrl.trim() }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
+        openSettingsView(`Updated worker node to ${newUrl.trim()}!`);
+      };
+    });
     main.querySelectorAll(".rm-node-btn").forEach((b) => {
       b.onclick = async () => {
         const url = b.getAttribute("data-url");
@@ -1820,15 +1859,44 @@ async function openSettingsView(flashMsg = null) {
       if (!d.ok) return showSettingsToast(d.error || "Failed to add proxy", false);
       openSettingsView("Added new proxy & applied live!");
     };
+    main.querySelectorAll(".toggle-proxy-btn").forEach((b) => {
+      b.onclick = async () => {
+        const idx = Number(b.getAttribute("data-idx"));
+        const enabled = b.getAttribute("data-enabled") === "1";
+        const r = await fetch("/admin/proxies/toggle", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ index: idx, enabled }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Toggle failed", false);
+        openSettingsView(`Proxy turned ${d.enabled ? "ON" : "OFF"}!`);
+      };
+    });
+    main.querySelectorAll(".edit-proxy-btn").forEach((b) => {
+      b.onclick = async () => {
+        const idx = Number(b.getAttribute("data-idx"));
+        const enabled = b.getAttribute("data-enabled") === "1";
+        const masked = b.getAttribute("data-masked") || "";
+        const newUrl = prompt(`Enter updated full Proxy URL (current: ${masked}):`, "");
+        if (!newUrl || !newUrl.trim()) return;
+        const r = await fetch("/admin/proxies/edit", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index: idx, enabled, new_url: newUrl.trim() }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
+        openSettingsView("Updated proxy URL & applied live!");
+      };
+    });
     main.querySelectorAll(".rm-proxy-btn").forEach((b) => {
       b.onclick = async () => {
         const idx = Number(b.getAttribute("data-idx"));
+        const enabled = b.getAttribute("data-enabled") === "1";
         if (!confirm(`Remove Proxy #${idx + 1}?`)) return;
         const r = await fetch("/admin/proxies/remove", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ index: idx }),
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ index: idx, enabled }),
         });
         const d = await r.json();
-        if (d.ok) openSettingsView(`Removed Proxy #${idx + 1}!`);
+        if (d.ok) openSettingsView("Removed proxy!");
       };
     });
     document.getElementById("env-form").onsubmit = async (e) => {
