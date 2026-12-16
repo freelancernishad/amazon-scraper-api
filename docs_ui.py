@@ -1259,8 +1259,13 @@ async function openOverviewView(silent = false) {
     const localViaProxy = local.egress_mode === "proxy";
     const localRouteLabel = localViaProxy ? "cPanel (via Proxy)" : "cPanel (local)";
     const localSpeedMs = local.egress_latency_ms || local.amazon_latency_ms;
+    const nodeLabelOf = (url) => {
+      const found = nodes.find((n) => n.url === url);
+      const host = url.replace(/^https?:\/\//, "");
+      return found && found.name ? `${found.name} (${host})` : host;
+    };
     const fastestTarget = routeOrder[0] || "none";
-    const fastestLabel = fastestTarget === "local" ? localRouteLabel : fastestTarget.replace(/^https?:\/\//, "");
+    const fastestLabel = fastestTarget === "local" ? localRouteLabel : nodeLabelOf(fastestTarget);
     const fastestMs = fastestTarget === "local"
       ? localSpeedMs
       : ((nodes.find((n) => n.url === fastestTarget) || {}).amazon_latency_ms);
@@ -1328,7 +1333,7 @@ async function openOverviewView(silent = false) {
             ${i > 0 ? '<span class="route-arrow">→</span>' : ""}
             <span class="route-step">
               <span class="pill paged">#${i + 1}</span>
-              <span>${escHtml(t === "local" ? localRouteLabel : t.replace(/^https?:\/\//, ""))}</span>
+              <span>${escHtml(t === "local" ? localRouteLabel : nodeLabelOf(t))}</span>
               <span style="color: var(--green)">${escHtml(speedOf(t))}</span>
             </span>
           `).join("") : '<span style="color: var(--red)">No healthy servers available right now (all offline or in cooldown).</span>'}
@@ -1484,7 +1489,7 @@ async function openServersView(silent = false) {
       return {
         target: n.url,
         btnLabel: "Test Node",
-        label: n.url.replace(/^https?:\/\//, ""),
+        label: n.name ? `${n.name} (${n.url.replace(/^https?:\/\//, "")})` : n.url.replace(/^https?:\/\//, ""),
         state: n.state || "offline",
         rank: n.priority_rank || null,
         cd: n.cooldown_remaining_s || 0,
@@ -1707,17 +1712,19 @@ async function openSettingsView(flashMsg = null) {
             <div class="list-item" style="${n.enabled ? "" : "opacity:0.55;"}">
               <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
                 <span class="status-pill ${n.enabled ? "status-ok" : "status-err"}">${n.enabled ? "ON" : "OFF"}</span>
+                ${n.name ? `<span class="pill paged">${escHtml(n.name)}</span>` : ""}
                 <span style="overflow:hidden; text-overflow:ellipsis;">${escHtml(n.url)}</span>
               </div>
               <div class="btn-row">
                 <button type="button" class="toggle-node-btn" data-url="${escHtml(n.url)}">${n.enabled ? "Turn OFF" : "Turn ON"}</button>
-                <button type="button" class="edit-node-btn" data-url="${escHtml(n.url)}">Edit</button>
+                <button type="button" class="edit-node-btn" data-url="${escHtml(n.url)}" data-name="${escHtml(n.name || "")}">Edit</button>
                 <button type="button" class="btn-danger rm-node-btn" data-url="${escHtml(n.url)}">Remove</button>
               </div>
             </div>
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No worker nodes configured yet.</p>'}
         </div>
         <div class="add-row">
+          <input id="new-node-name" type="text" placeholder="Name (e.g. Suyel PC)" style="max-width:210px;" />
           <input id="new-node-url" type="url" placeholder="https://node5.goldenmarkstore.com" />
           <button type="button" id="add-node-btn" class="primary">Add Worker Node</button>
         </div>
@@ -1733,17 +1740,19 @@ async function openSettingsView(flashMsg = null) {
             <div class="list-item" style="${p.enabled !== false ? "" : "opacity:0.55;"}">
               <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
                 <span class="status-pill ${p.enabled !== false ? "status-ok" : "status-err"}">${p.enabled !== false ? "ON" : "OFF"}</span>
+                ${p.name ? `<span class="pill paged">${escHtml(p.name)}</span>` : ""}
                 <span style="overflow:hidden; text-overflow:ellipsis;">#${i + 1} · ${escHtml(p.masked)}</span>
               </div>
               <div class="btn-row">
                 <button type="button" class="toggle-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">${p.enabled !== false ? "Turn OFF" : "Turn ON"}</button>
-                <button type="button" class="edit-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}" data-masked="${escHtml(p.masked)}">Edit</button>
+                <button type="button" class="edit-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}" data-masked="${escHtml(p.masked)}" data-name="${escHtml(p.name || "")}">Edit</button>
                 <button type="button" class="btn-danger rm-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">Remove</button>
               </div>
             </div>
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No proxies configured yet.</p>'}
         </div>
         <div class="add-row">
+          <input id="new-proxy-name" type="text" placeholder="Name (e.g. Webshare Acc 1)" style="max-width:210px;" />
           <input id="new-proxy-url" type="text" placeholder="http://username:password@p.webshare.io:80" />
           <button type="button" id="add-proxy-btn" class="primary">Add Proxy</button>
         </div>
@@ -1803,14 +1812,16 @@ async function openSettingsView(flashMsg = null) {
     };
     document.getElementById("add-node-btn").onclick = async () => {
       const inp = document.getElementById("new-node-url");
+      const nameInp = document.getElementById("new-node-name");
       const url = inp.value.trim();
+      const name = (nameInp ? nameInp.value : "").trim();
       if (!url) return showSettingsToast("Please enter a worker node URL.", false);
       const r = await fetch("/admin/nodes/add", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, name }),
       });
       const d = await r.json();
       if (!d.ok) return showSettingsToast(d.error || "Failed to add node", false);
-      openSettingsView(`Added worker node: ${url}`);
+      openSettingsView(`Added worker node: ${name || url}`);
     };
     main.querySelectorAll(".toggle-node-btn").forEach((b) => {
       b.onclick = async () => {
@@ -1826,15 +1837,18 @@ async function openSettingsView(flashMsg = null) {
     main.querySelectorAll(".edit-node-btn").forEach((b) => {
       b.onclick = async () => {
         const oldUrl = b.getAttribute("data-url");
-        const newUrl = prompt("Edit Worker Node URL:", oldUrl);
-        if (!newUrl || newUrl.trim() === oldUrl) return;
+        const oldName = b.getAttribute("data-name") || "";
+        const newName = prompt("Worker Node Name (for easy identification):", oldName);
+        if (newName === null) return;
+        const newUrl = prompt("Worker Node URL:", oldUrl);
+        if (newUrl === null || !newUrl.trim()) return;
         const r = await fetch("/admin/nodes/edit", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ old_url: oldUrl, new_url: newUrl.trim() }),
+          body: JSON.stringify({ old_url: oldUrl, new_url: newUrl.trim(), name: newName.trim() }),
         });
         const d = await r.json();
         if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
-        openSettingsView(`Updated worker node to ${newUrl.trim()}!`);
+        openSettingsView(`Updated worker node: ${newName.trim() || newUrl.trim()}!`);
       };
     });
     main.querySelectorAll(".rm-node-btn").forEach((b) => {
@@ -1850,14 +1864,16 @@ async function openSettingsView(flashMsg = null) {
     });
     document.getElementById("add-proxy-btn").onclick = async () => {
       const inp = document.getElementById("new-proxy-url");
+      const nameInp = document.getElementById("new-proxy-name");
       const url = inp.value.trim();
+      const name = (nameInp ? nameInp.value : "").trim();
       if (!url) return showSettingsToast("Please enter a proxy URL.", false);
       const r = await fetch("/admin/proxies/add", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, name }),
       });
       const d = await r.json();
       if (!d.ok) return showSettingsToast(d.error || "Failed to add proxy", false);
-      openSettingsView("Added new proxy & applied live!");
+      openSettingsView(`Added proxy${name ? ": " + name : ""} & applied live!`);
     };
     main.querySelectorAll(".toggle-proxy-btn").forEach((b) => {
       b.onclick = async () => {
@@ -1876,15 +1892,18 @@ async function openSettingsView(flashMsg = null) {
         const idx = Number(b.getAttribute("data-idx"));
         const enabled = b.getAttribute("data-enabled") === "1";
         const masked = b.getAttribute("data-masked") || "";
-        const newUrl = prompt(`Enter updated full Proxy URL (current: ${masked}):`, "");
-        if (!newUrl || !newUrl.trim()) return;
+        const oldName = b.getAttribute("data-name") || "";
+        const newName = prompt("Proxy Name (e.g. Webshare Acc 1):", oldName);
+        if (newName === null) return;
+        const newUrl = prompt(`New Proxy URL (leave blank to keep current: ${masked}):`, "");
+        if (newUrl === null) return;
         const r = await fetch("/admin/proxies/edit", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ index: idx, enabled, new_url: newUrl.trim() }),
+          body: JSON.stringify({ index: idx, enabled, new_url: newUrl.trim(), name: newName.trim() }),
         });
         const d = await r.json();
         if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
-        openSettingsView("Updated proxy URL & applied live!");
+        openSettingsView(`Updated proxy${newName.trim() ? ": " + newName.trim() : ""}!`);
       };
     });
     main.querySelectorAll(".rm-proxy-btn").forEach((b) => {

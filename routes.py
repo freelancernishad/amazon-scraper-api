@@ -509,18 +509,28 @@ def _disabled_lists():
     return d_nodes, d_proxies
 
 
+def _name_maps():
+    rt = admin_auth.get_runtime_settings() or {}
+    if rt.get("reset"):
+        return {}, {}
+    n_names = dict(rt.get("node_names") or {}) if isinstance(rt.get("node_names"), dict) else {}
+    p_names = dict(rt.get("proxy_names") or {}) if isinstance(rt.get("proxy_names"), dict) else {}
+    return n_names, p_names
+
+
 def _current_settings_payload():
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
-    nodes_items = [{"url": u, "enabled": True} for u in worker_pool.NODES] + [
-        {"url": u, "enabled": False} for u in d_nodes if u not in worker_pool.NODES
+    n_names, p_names = _name_maps()
+    nodes_items = [{"url": u, "name": n_names.get(u) or "", "enabled": True} for u in worker_pool.NODES] + [
+        {"url": u, "name": n_names.get(u) or "", "enabled": False} for u in d_nodes if u not in worker_pool.NODES
     ]
     proxies = [
-        {"index": i, "masked": admin_auth.mask_proxy_url(p), "id": f"proxy:{i}", "enabled": True}
+        {"index": i, "name": p_names.get(p) or "", "masked": admin_auth.mask_proxy_url(p), "id": f"proxy:{i}", "enabled": True}
         for i, p in enumerate(config.AMAZON_PROXIES)
     ] + [
-        {"index": i, "masked": admin_auth.mask_proxy_url(p), "id": f"disabled_proxy:{i}", "enabled": False}
+        {"index": i, "name": p_names.get(p) or "", "masked": admin_auth.mask_proxy_url(p), "id": f"disabled_proxy:{i}", "enabled": False}
         for i, p in enumerate(d_proxies)
     ]
     return {
@@ -627,17 +637,27 @@ def admin_update_settings():
 def admin_add_node():
     if not _admin_user():
         return json_response({"ok": False, "error": "Unauthorized"}, 401)
-    url = str(_json_body().get("url") or "").strip().rstrip("/")
+    body = _json_body()
+    url = str(body.get("url") or "").strip().rstrip("/")
+    name = str(body.get("name") or "").strip()[:60]
     if not url.startswith(("http://", "https://")):
         return json_response({"ok": False, "error": "Node URL must start with http:// or https://"}, 400)
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
+    d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     nodes = list(worker_pool.NODES)
     if url not in nodes:
         nodes.append(url)
+    if name:
+        n_names[url] = name
     admin_auth.save_runtime_settings({
         "worker_nodes": nodes,
+        "disabled_nodes": d_nodes,
         "amazon_proxies": list(config.AMAZON_PROXIES),
+        "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     worker_pool.reload_runtime_settings()
     threading.Thread(target=worker_pool._probe_one, args=(url,), daemon=True).start()
@@ -652,13 +672,17 @@ def admin_remove_node():
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     nodes = [u for u in worker_pool.NODES if u != url]
     d_nodes = [u for u in d_nodes if u != url]
+    n_names.pop(url, None)
     admin_auth.save_runtime_settings({
         "worker_nodes": nodes,
         "disabled_nodes": d_nodes,
         "amazon_proxies": list(config.AMAZON_PROXIES),
         "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     worker_pool.reload_runtime_settings()
     return json_response({"ok": True, "settings": _current_settings_payload()})
@@ -703,12 +727,14 @@ def admin_edit_node():
         return json_response({"ok": False, "error": "Unauthorized"}, 401)
     body = _json_body()
     old_url = str(body.get("old_url") or "").strip().rstrip("/")
-    new_url = str(body.get("new_url") or "").strip().rstrip("/")
+    new_url = str(body.get("new_url") or old_url).strip().rstrip("/")
+    new_name = body.get("name")
     if not new_url.startswith(("http://", "https://")):
         return json_response({"ok": False, "error": "Node URL must start with http:// or https://"}, 400)
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     nodes = list(worker_pool.NODES)
     replaced_active = False
     if old_url in nodes:
@@ -718,14 +744,20 @@ def admin_edit_node():
         d_nodes = [new_url if u == old_url else u for u in d_nodes]
     else:
         return json_response({"ok": False, "error": "Original node URL not found"}, 404)
+    old_name = n_names.pop(old_url, "")
+    final_name = (str(new_name).strip()[:60] if new_name is not None else old_name)
+    if final_name:
+        n_names[new_url] = final_name
     admin_auth.save_runtime_settings({
         "worker_nodes": nodes,
         "disabled_nodes": d_nodes,
         "amazon_proxies": list(config.AMAZON_PROXIES),
         "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     worker_pool.reload_runtime_settings()
-    if replaced_active:
+    if replaced_active and new_url != old_url:
         threading.Thread(target=worker_pool._probe_one, args=(new_url,), daemon=True).start()
     return json_response({"ok": True, "settings": _current_settings_payload()})
 
@@ -734,20 +766,27 @@ def admin_edit_node():
 def admin_add_proxy():
     if not _admin_user():
         return json_response({"ok": False, "error": "Unauthorized"}, 401)
-    proxy_url = str(_json_body().get("url") or "").strip().rstrip("/")
+    body = _json_body()
+    proxy_url = str(body.get("url") or "").strip().rstrip("/")
+    name = str(body.get("name") or "").strip()[:60]
     if not proxy_url or "://" not in proxy_url:
         return json_response({"ok": False, "error": "Proxy URL must include scheme, e.g. http://user:pass@host:port"}, 400)
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     proxies = list(config.AMAZON_PROXIES)
     if proxy_url not in proxies:
         proxies.append(proxy_url)
+    if name:
+        p_names[proxy_url] = name
     admin_auth.save_runtime_settings({
         "worker_nodes": list(worker_pool.NODES),
         "disabled_nodes": d_nodes,
         "amazon_proxies": proxies,
         "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     config.reload_runtime_settings()
     return json_response({"ok": True, "settings": _current_settings_payload()})
@@ -766,16 +805,20 @@ def admin_remove_proxy():
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     proxies = list(config.AMAZON_PROXIES)
     target_list = proxies if is_enabled else d_proxies
     if idx < 0 or idx >= len(target_list):
         return json_response({"ok": False, "error": "Proxy index out of range"}, 400)
-    target_list.pop(idx)
+    removed = target_list.pop(idx)
+    p_names.pop(removed, None)
     admin_auth.save_runtime_settings({
         "worker_nodes": list(worker_pool.NODES),
         "disabled_nodes": d_nodes,
         "amazon_proxies": proxies,
         "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     config.reload_runtime_settings()
     return json_response({"ok": True, "settings": _current_settings_payload()})
@@ -829,22 +872,34 @@ def admin_edit_proxy():
     except Exception:
         return json_response({"ok": False, "error": "Valid proxy index is required"}, 400)
     is_enabled = body.get("enabled", True) is not False
-    new_url = str(body.get("new_url") or "").strip().rstrip("/")
-    if not new_url or "://" not in new_url:
-        return json_response({"ok": False, "error": "Proxy URL must include scheme, e.g. http://user:pass@host:port"}, 400)
+    new_url_raw = str(body.get("new_url") or "").strip().rstrip("/")
+    new_name = body.get("name")
     worker_pool.reload_runtime_settings()
     config.reload_runtime_settings()
     d_nodes, d_proxies = _disabled_lists()
+    n_names, p_names = _name_maps()
     proxies = list(config.AMAZON_PROXIES)
     target_list = proxies if is_enabled else d_proxies
     if idx < 0 or idx >= len(target_list):
         return json_response({"ok": False, "error": "Proxy index out of range"}, 400)
-    target_list[idx] = new_url
+    old_url = target_list[idx]
+    final_url = old_url
+    if new_url_raw:
+        if "://" not in new_url_raw:
+            return json_response({"ok": False, "error": "Proxy URL must include scheme, e.g. http://user:pass@host:port"}, 400)
+        target_list[idx] = new_url_raw
+        final_url = new_url_raw
+    old_name = p_names.pop(old_url, "")
+    final_name = (str(new_name).strip()[:60] if new_name is not None else old_name)
+    if final_name:
+        p_names[final_url] = final_name
     admin_auth.save_runtime_settings({
         "worker_nodes": list(worker_pool.NODES),
         "disabled_nodes": d_nodes,
         "amazon_proxies": proxies,
         "disabled_proxies": d_proxies,
+        "node_names": n_names,
+        "proxy_names": p_names,
     })
     config.reload_runtime_settings()
     return json_response({"ok": True, "settings": _current_settings_payload()})

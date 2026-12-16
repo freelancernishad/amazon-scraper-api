@@ -210,6 +210,20 @@ def save_runtime_settings(updates):
                 dproxies.append(p)
         merged["disabled_proxies"] = dproxies
 
+    if "node_names" in updates and isinstance(updates["node_names"], dict):
+        merged["node_names"] = {
+            str(k).strip().rstrip("/"): str(v).strip()[:60]
+            for k, v in updates["node_names"].items()
+            if str(k).strip() and str(v).strip()
+        }
+
+    if "proxy_names" in updates and isinstance(updates["proxy_names"], dict):
+        merged["proxy_names"] = {
+            str(k).strip().rstrip("/"): str(v).strip()[:60]
+            for k, v in updates["proxy_names"].items()
+            if str(k).strip() and str(v).strip()
+        }
+
     for key, lo, hi in (
         ("local_cooldown_seconds", 30, 86400),
         ("worker_cooldown_seconds", 30, 86400),

@@ -169,6 +169,14 @@ def proxy_statuses():
     """Return masked per-proxy health/cooldown status list for /health & /docs."""
     now = time.time()
     out = []
+    proxy_names = {}
+    try:
+        import cache as _cache
+        rt = _cache.kv_get("runtime_settings")
+        if isinstance(rt, dict) and not rt.get("reset") and isinstance(rt.get("proxy_names"), dict):
+            proxy_names = rt["proxy_names"]
+    except Exception:
+        pass
     with _proxy_lock:
         _load_proxy_info()
         for i, url in enumerate(AMAZON_PROXIES):
@@ -181,11 +189,14 @@ def proxy_statuses():
             if "@" in host:
                 host = host.split("@", 1)[1]
             host = host.split("/", 1)[0]
+            custom_name = (proxy_names.get(url) or "").strip() or None
+            label = f"{custom_name} ({host})" if custom_name else f"Proxy #{i + 1} ({host})"
             lca = st.get("last_checked_at")
             ofs = st.get("offline_since")
             out.append({
                 "id": f"proxy:{i}",
-                "label": f"Proxy #{i + 1} ({host})",
+                "name": custom_name,
+                "label": label,
                 "state": state,
                 "cooldown_remaining_s": round(cd, 1),
                 "latency_ms": st["latency_ms"],

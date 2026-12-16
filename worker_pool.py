@@ -722,6 +722,8 @@ def status(refresh=True):
 
     with _lock:
         _load_state_locked()
+        rt = cache.kv_get("runtime_settings")
+        node_names = rt.get("node_names") if (isinstance(rt, dict) and not rt.get("reset") and isinstance(rt.get("node_names"), dict)) else {}
         out = []
         for url in NODES:
             is_up = _online.get(url, False)
@@ -735,6 +737,7 @@ def status(refresh=True):
             st = _node_stats(url)
             out.append({
                 "url": url,
+                "name": (node_names.get(url) or "").strip() or None,
                 "state": state,
                 "online": bool(is_up),
                 "priority_rank": rank_map.get(url),
