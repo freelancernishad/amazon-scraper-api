@@ -1691,10 +1691,28 @@ async function openSettingsView(flashMsg = null) {
       return;
     }
 
-    const sResp = await fetch("/admin/settings");
+    const [sResp, hResp] = await Promise.all([fetch("/admin/settings"), fetch("/health")]);
     const sData = await sResp.json();
+    const hData = await hResp.json().catch(() => ({}));
     if (!sData.ok) return openSettingsView();
     const s = sData.settings;
+    const hw = (hData && hData.workers) || {};
+    updateSidebarBadges(hw);
+    const nodeHealthMap = new Map((hw.nodes || []).map((n) => [n.url, n]));
+    const proxyHealthMap = new Map((hw.proxies || []).map((p) => [p.id, p]));
+    const healthChip = (enabled, info) => {
+      if (!enabled) return `<span class="pill">PAUSED</span>`;
+      if (!info) return `<span class="pill">UNTESTED</span>`;
+      if (info.state === "healthy") {
+        const ms = info.amazon_latency_ms || info.latency_ms;
+        return `<span class="status-pill status-ok">HEALTHY${ms ? ` · ${ms}ms` : ""}</span>`;
+      }
+      if (info.state === "cooldown") {
+        return `<span class="status-pill status-warn">${cdSpan(info.cooldown_remaining_s || 0, "CD (", ")", "RECHECKING")}</span>`;
+      }
+      if (info.state === "untested") return `<span class="pill">UNTESTED</span>`;
+      return `<span class="status-pill status-err">OFFLINE</span>`;
+    };
 
     main.innerHTML = `
       <div class="header-row" style="margin-bottom: 16px;">
@@ -1757,7 +1775,7 @@ async function openSettingsView(flashMsg = null) {
           ${(s.nodes_items || []).length ? (s.nodes_items || []).map((n) => `
             <div class="list-item" style="${n.enabled ? "" : "opacity:0.55;"}">
               <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-                <span class="status-pill ${n.enabled ? "status-ok" : "status-err"}">${n.enabled ? "ON" : "OFF"}</span>
+                ${healthChip(n.enabled, nodeHealthMap.get(n.url))}
                 ${n.name ? `<span class="pill paged">${escHtml(n.name)}</span>` : ""}
                 <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(n.url)}">${escHtml(n.url)}</span>
               </div>
@@ -1785,7 +1803,7 @@ async function openSettingsView(flashMsg = null) {
           ${s.proxies.length ? s.proxies.map((p, i) => `
             <div class="list-item" style="${p.enabled !== false ? "" : "opacity:0.55;"}">
               <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-                <span class="status-pill ${p.enabled !== false ? "status-ok" : "status-err"}">${p.enabled !== false ? "ON" : "OFF"}</span>
+                ${healthChip(p.enabled !== false, proxyHealthMap.get(p.id))}
                 ${p.name ? `<span class="pill paged">${escHtml(p.name)}</span>` : ""}
                 <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(p.masked)}">#${i + 1} · ${escHtml(p.masked)}</span>
               </div>
