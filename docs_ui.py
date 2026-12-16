@@ -1423,8 +1423,16 @@ async function openServersView(silent = false) {
     main.innerHTML = `<p style="color: var(--muted)">Loading server, proxy &amp; cooldown status…</p>`;
   }
   try {
-    const resp = await fetch("/health");
+    const [resp, aResp] = await Promise.all([fetch("/health"), fetch("/admin/auth/status")]);
     const h = await resp.json();
+    const auth = await aResp.json().catch(() => ({ authenticated: false }));
+    const isAdmin = Boolean(auth && auth.authenticated);
+    updateAuthBadge(auth);
+    let adminSettings = null;
+    if (isAdmin) {
+      const stR = await fetch("/admin/settings").then((r) => r.json()).catch(() => null);
+      if (stR && stR.ok) adminSettings = stR.settings;
+    }
     const w = h.workers || {};
     const local = w.local || { state: "healthy", cooldown_remaining_s: 0, ok: 0, fail: 0, last_error: null, proxy_configured: false };
     const proxies = w.proxies || [];
@@ -1460,7 +1468,7 @@ async function openServersView(silent = false) {
       },
     ];
 
-    const proxyCards = proxies.map((p) => {
+    const proxyCards = proxies.map((p, idx) => {
       let recheckHtml = "";
       if (p.state === "offline" || p.state === "cooldown") {
         const soonest = Math.min(nextFullS, p.cooldown_remaining_s || nextFullS);
@@ -1470,6 +1478,9 @@ async function openServersView(silent = false) {
         target: p.id,
         btnLabel: "Test Proxy",
         label: p.label,
+        name: p.name || "",
+        proxyIdx: idx,
+        enabled: true,
         state: p.state || "untested",
         rank: (local.egress_mode === "proxy" && local.fastest_proxy_id === p.id) ? (local.priority_rank || null) : null,
         cd: p.cooldown_remaining_s || 0,
@@ -1483,6 +1494,24 @@ async function openServersView(silent = false) {
         err: p.last_error,
       };
     });
+    if (adminSettings && adminSettings.proxies) {
+      adminSettings.proxies.filter((p) => p.enabled === false).forEach((p) => {
+        proxyCards.push({
+          target: p.id,
+          btnLabel: "Test Proxy",
+          label: p.name ? `${p.name} (${p.masked})` : p.masked,
+          name: p.name || "",
+          proxyIdx: p.index,
+          enabled: false,
+          state: "paused",
+          rank: null,
+          cd: 0,
+          meta: ["Paused (OFF) — skipped by router & checks"],
+          recheckHtml: "",
+          err: null,
+        });
+      });
+    }
 
     const workerCards = nodes.map((n) => {
       let recheckHtml = "";
@@ -1498,6 +1527,8 @@ async function openServersView(silent = false) {
         target: n.url,
         btnLabel: "Test Node",
         label: n.name ? `${n.name} (${n.url.replace(/^https?:\/\//, "")})` : n.url.replace(/^https?:\/\//, ""),
+        name: n.name || "",
+        enabled: true,
         state: n.state || "offline",
         rank: n.priority_rank || null,
         cd: n.cooldown_remaining_s || 0,
@@ -1513,23 +1544,65 @@ async function openServersView(silent = false) {
         err: n.last_error,
       };
     });
+    if (adminSettings && adminSettings.nodes_items) {
+      adminSettings.nodes_items.filter((n) => n.enabled === false).forEach((n) => {
+        workerCards.push({
+          target: n.url,
+          btnLabel: "Test Node",
+          label: n.name ? `${n.name} (${n.url.replace(/^https?:\/\//, "")})` : n.url.replace(/^https?:\/\//, ""),
+          name: n.name || "",
+          enabled: false,
+          state: "paused",
+          rank: null,
+          cd: 0,
+          meta: ["Paused (OFF) — skipped by router & checks"],
+          recheckHtml: "",
+          err: null,
+        });
+      });
+    }
 
     const renderCards = (list, prefix) => list.map((c, idx) => `
-      <div class="node-box">
+      <div class="node-box" style="${c.enabled === false ? "opacity:0.55;" : ""}">
         <div class="node-top">
           <span class="node-name">${c.rank ? `<span class="pill paged" style="margin-right:6px;">#${c.rank}${c.rank === 1 ? " Fastest" : ""}</span>` : ""}${escHtml(c.label)}</span>
-          <span id="badge-${prefix}-${idx}">${stateBadge(c.state, c.cd)}</span>
+          <span id="badge-${prefix}-${idx}">${c.state === "paused" ? '<span class="pill">PAUSED</span>' : stateBadge(c.state, c.cd)}</span>
         </div>
         <div class="node-meta">${c.meta.map((m) => `<span>${escHtml(m)}</span>`).join("")}${c.recheckHtml ? `<span style="color:#fbbf24;">${c.recheckHtml}</span>` : ""}</div>
         <div id="err-${prefix}-${idx}" class="node-err" style="${c.err ? "" : "display:none;"}">${c.err ? escHtml(c.err) : ""}</div>
-        <div class="node-actions">
-          <button type="button" class="test-node-btn" data-prefix="${prefix}" data-idx="${idx}">${escHtml(c.btnLabel)}</button>
+        <div class="node-actions" style="flex-wrap:wrap;">
+          ${c.enabled !== false ? `<button type="button" class="test-node-btn" data-prefix="${prefix}" data-idx="${idx}">${escHtml(c.btnLabel)}</button>` : ""}
+          ${isAdmin && prefix !== "direct" ? `
+            <button type="button" class="sv-toggle-btn" data-prefix="${prefix}" data-idx="${idx}">${c.enabled !== false ? "OFF" : "ON"}</button>
+            <button type="button" class="sv-edit-btn" data-prefix="${prefix}" data-idx="${idx}">Edit</button>
+          ` : ""}
           <span id="out-${prefix}-${idx}" class="node-test-out"></span>
         </div>
       </div>
     `).join("");
 
     main.innerHTML = `
+      <div id="sv-edit-modal" class="modal-backdrop">
+        <div class="modal-box">
+          <h3 id="svm-title">Edit Item</h3>
+          <p id="svm-sub"></p>
+          <form id="svm-form">
+            <div class="field-row">
+              <label>Name (Label)</label>
+              <input id="svm-name" type="text" placeholder="e.g. Suyel PC / Webshare Acc 1" maxlength="60" />
+            </div>
+            <div class="field-row">
+              <label id="svm-url-label">URL</label>
+              <input id="svm-url" type="text" style="font-family:var(--mono);" />
+            </div>
+            <div class="btn-row" style="justify-content:flex-end; margin-top:14px;">
+              <button type="button" id="svm-cancel">Cancel</button>
+              <button type="submit" class="primary">Save Changes</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <div class="header-row" style="margin-bottom: 18px;">
         <div>
           <h2 class="ep-title">Servers, Proxies &amp; Cooldown Status</h2>
@@ -1584,6 +1657,83 @@ async function openServersView(silent = false) {
       const errEl = document.getElementById(`err-${prefix}-${idx}`);
       btn.onclick = () => testNodeTarget(card.target, btn, outEl, badgeEl, errEl);
     });
+    if (isAdmin) {
+      const svm = document.getElementById("sv-edit-modal");
+      const svmTitle = document.getElementById("svm-title");
+      const svmSub = document.getElementById("svm-sub");
+      const svmName = document.getElementById("svm-name");
+      const svmUrl = document.getElementById("svm-url");
+      const svmUrlLabel = document.getElementById("svm-url-label");
+      let svmHandler = null;
+      document.getElementById("svm-cancel").onclick = () => { svm.style.display = "none"; };
+      svm.onclick = (e) => { if (e.target === svm) svm.style.display = "none"; };
+      document.getElementById("svm-form").onsubmit = async (e) => {
+        e.preventDefault();
+        if (svmHandler) await svmHandler(svmName.value.trim(), svmUrl.value.trim());
+      };
+      main.querySelectorAll(".sv-toggle-btn").forEach((btn) => {
+        btn.onclick = async () => {
+          const prefix = btn.getAttribute("data-prefix");
+          const idx = Number(btn.getAttribute("data-idx"));
+          const card = prefix === "proxy" ? proxyCards[idx] : workerCards[idx];
+          btn.disabled = true;
+          if (prefix === "proxy") {
+            await fetch("/admin/proxies/toggle", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ index: card.proxyIdx, enabled: card.enabled }),
+            });
+          } else {
+            await fetch("/admin/nodes/toggle", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: card.target }),
+            });
+          }
+          openServersView(true);
+        };
+      });
+      main.querySelectorAll(".sv-edit-btn").forEach((btn) => {
+        btn.onclick = () => {
+          const prefix = btn.getAttribute("data-prefix");
+          const idx = Number(btn.getAttribute("data-idx"));
+          const card = prefix === "proxy" ? proxyCards[idx] : workerCards[idx];
+          if (prefix === "proxy") {
+            svmTitle.textContent = `Edit ${card.label}`;
+            svmSub.textContent = "Update Name and/or Proxy URL (leave URL blank to keep current URL).";
+            svmName.value = card.name || "";
+            svmUrl.value = "";
+            svmUrlLabel.textContent = "New Proxy URL (optional)";
+            svmUrl.placeholder = "http://user:pass@p.webshare.io:80";
+            svmUrl.required = false;
+            svmHandler = async (newName, newUrl) => {
+              const r = await fetch("/admin/proxies/edit", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ index: card.proxyIdx, enabled: card.enabled, new_url: newUrl, name: newName }),
+              });
+              const d = await r.json();
+              if (d.ok) { svm.style.display = "none"; openServersView(true); }
+            };
+          } else {
+            svmTitle.textContent = "Edit Worker Node";
+            svmSub.textContent = "Update display Name and/or Worker Node URL.";
+            svmName.value = card.name || "";
+            svmUrl.value = card.target;
+            svmUrlLabel.textContent = "Worker Node URL";
+            svmUrl.placeholder = "https://node5.goldenmarkstore.com";
+            svmUrl.required = true;
+            svmHandler = async (newName, newUrl) => {
+              const r = await fetch("/admin/nodes/edit", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ old_url: card.target, new_url: newUrl, name: newName }),
+              });
+              const d = await r.json();
+              if (d.ok) { svm.style.display = "none"; openServersView(true); }
+            };
+          }
+          svm.style.display = "flex";
+          svmName.focus();
+        };
+      });
+    }
     stopAutoRefresh();
     if (checkBusy) {
       setTimeout(() => { if (ACTIVE_VIEW === "servers") openServersView(true); }, 6000);
