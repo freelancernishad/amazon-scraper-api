@@ -743,10 +743,14 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .field-row label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
   .field-row input, .field-row select { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 9px 11px; border-radius: 6px; font-size: 13px; outline: none; }
   .field-row input:focus { border-color: var(--accent); }
-  .list-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 9px 12px; margin-bottom: 8px; font-family: var(--mono); font-size: 12.5px; }
-  .add-row { display: flex; gap: 8px; margin-top: 10px; }
-  .add-row input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 11px; border-radius: 6px; font-size: 13px; font-family: var(--mono); outline: none; }
+  .list-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; margin-bottom: 8px; font-family: var(--mono); font-size: 12px; }
+  .list-item .btn-row button { padding: 4px 8px; font-size: 11.5px; white-space: nowrap; }
+  .add-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .add-row input { flex: 1; min-width: 140px; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 10px; border-radius: 6px; font-size: 12.5px; font-family: var(--mono); outline: none; }
   .add-row input:focus { border-color: var(--accent); }
+  .admin-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .admin-two-col .cluster-card { margin-bottom: 0; }
+  @media (max-width: 1100px) { .admin-two-col { grid-template-columns: 1fr; } }
   .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
   .btn-danger:hover { background: rgba(239, 68, 68, 0.25); }
   .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
@@ -1718,21 +1722,22 @@ async function openSettingsView(flashMsg = null) {
         </div>
       </section>
 
+      <div class="admin-two-col" style="margin-bottom: 16px;">
       <section class="cluster-card">
         <div class="card-head">
           <h2>Worker Nodes (${s.worker_nodes.length} Active / ${(s.nodes_items || []).length} Total)</h2>
-          <span style="font-size:12px; color:var(--muted)">Turn OFF to pause without deleting, or Edit URL live</span>
+          <span style="font-size:11.5px; color:var(--muted)">ON/OFF · Edit · Remove</span>
         </div>
         <div id="nodes-list">
           ${(s.nodes_items || []).length ? (s.nodes_items || []).map((n) => `
             <div class="list-item" style="${n.enabled ? "" : "opacity:0.55;"}">
-              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+              <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
                 <span class="status-pill ${n.enabled ? "status-ok" : "status-err"}">${n.enabled ? "ON" : "OFF"}</span>
                 ${n.name ? `<span class="pill paged">${escHtml(n.name)}</span>` : ""}
-                <span style="overflow:hidden; text-overflow:ellipsis;">${escHtml(n.url)}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(n.url)}">${escHtml(n.url)}</span>
               </div>
-              <div class="btn-row">
-                <button type="button" class="toggle-node-btn" data-url="${escHtml(n.url)}">${n.enabled ? "Turn OFF" : "Turn ON"}</button>
+              <div class="btn-row" style="flex-shrink:0;">
+                <button type="button" class="toggle-node-btn" data-url="${escHtml(n.url)}">${n.enabled ? "OFF" : "ON"}</button>
                 <button type="button" class="edit-node-btn" data-url="${escHtml(n.url)}" data-name="${escHtml(n.name || "")}">Edit</button>
                 <button type="button" class="btn-danger rm-node-btn" data-url="${escHtml(n.url)}">Remove</button>
               </div>
@@ -1740,27 +1745,27 @@ async function openSettingsView(flashMsg = null) {
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No worker nodes configured yet.</p>'}
         </div>
         <div class="add-row">
-          <input id="new-node-name" type="text" placeholder="Name (e.g. Suyel PC)" style="max-width:210px;" />
+          <input id="new-node-name" type="text" placeholder="Name (e.g. Suyel PC)" style="max-width:160px;" />
           <input id="new-node-url" type="url" placeholder="https://node5.goldenmarkstore.com" />
-          <button type="button" id="add-node-btn" class="primary">Add Worker Node</button>
+          <button type="button" id="add-node-btn" class="primary">Add Node</button>
         </div>
       </section>
 
       <section class="cluster-card">
         <div class="card-head">
           <h2>Configured Proxies (${s.proxies.filter((p) => p.enabled !== false).length} Active / ${s.proxies.length} Total)</h2>
-          <span style="font-size:12px; color:var(--muted)">Turn OFF to pause without deleting · Passwords stay masked</span>
+          <span style="font-size:11.5px; color:var(--muted)">Passwords stay masked</span>
         </div>
         <div id="proxies-list">
           ${s.proxies.length ? s.proxies.map((p, i) => `
             <div class="list-item" style="${p.enabled !== false ? "" : "opacity:0.55;"}">
-              <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+              <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
                 <span class="status-pill ${p.enabled !== false ? "status-ok" : "status-err"}">${p.enabled !== false ? "ON" : "OFF"}</span>
                 ${p.name ? `<span class="pill paged">${escHtml(p.name)}</span>` : ""}
-                <span style="overflow:hidden; text-overflow:ellipsis;">#${i + 1} · ${escHtml(p.masked)}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escHtml(p.masked)}">#${i + 1} · ${escHtml(p.masked)}</span>
               </div>
-              <div class="btn-row">
-                <button type="button" class="toggle-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">${p.enabled !== false ? "Turn OFF" : "Turn ON"}</button>
+              <div class="btn-row" style="flex-shrink:0;">
+                <button type="button" class="toggle-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">${p.enabled !== false ? "OFF" : "ON"}</button>
                 <button type="button" class="edit-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}" data-masked="${escHtml(p.masked)}" data-name="${escHtml(p.name || "")}">Edit</button>
                 <button type="button" class="btn-danger rm-proxy-btn" data-idx="${p.index}" data-enabled="${p.enabled !== false ? "1" : "0"}">Remove</button>
               </div>
@@ -1768,12 +1773,14 @@ async function openSettingsView(flashMsg = null) {
           `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No proxies configured yet.</p>'}
         </div>
         <div class="add-row">
-          <input id="new-proxy-name" type="text" placeholder="Name (e.g. Webshare Acc 1)" style="max-width:210px;" />
-          <input id="new-proxy-url" type="text" placeholder="http://username:password@p.webshare.io:80" />
+          <input id="new-proxy-name" type="text" placeholder="Name (e.g. Webshare #1)" style="max-width:160px;" />
+          <input id="new-proxy-url" type="text" placeholder="http://user:pass@p.webshare.io:80" />
           <button type="button" id="add-proxy-btn" class="primary">Add Proxy</button>
         </div>
       </section>
+      </div>
 
+      <div class="admin-two-col">
       <section class="cluster-card">
         <div class="card-head">
           <h2>Cooldown, Health Check &amp; Routing Settings</h2>
@@ -1804,14 +1811,13 @@ async function openSettingsView(flashMsg = null) {
       <section class="cluster-card">
         <div class="card-head"><h2>Change Admin Credentials</h2></div>
         <form id="pwd-form">
-          <div class="settings-grid">
-            <div class="field-row"><label>Current Password</label><input id="pw-cur" type="password" required /></div>
-            <div class="field-row"><label>New Username</label><input id="pw-user" type="text" value="${escHtml(auth.username || "admin")}" required /></div>
-            <div class="field-row"><label>New Password (min 6 chars)</label><input id="pw-new" type="password" minlength="6" required /></div>
-          </div>
+          <div class="field-row"><label>Current Password</label><input id="pw-cur" type="password" required /></div>
+          <div class="field-row"><label>New Username</label><input id="pw-user" type="text" value="${escHtml(auth.username || "admin")}" required /></div>
+          <div class="field-row"><label>New Password (min 6 chars)</label><input id="pw-new" type="password" minlength="6" required /></div>
           <button type="submit" style="margin-top:8px;">Update Credentials</button>
         </form>
       </section>
+      </div>
     `;
 
     if (flashMsg) showSettingsToast(flashMsg, true);
