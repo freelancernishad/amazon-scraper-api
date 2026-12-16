@@ -757,6 +757,10 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .toast-msg { padding: 10px 14px; border-radius: 7px; font-size: 13px; margin-bottom: 14px; display: none; }
   .toast-ok { background: rgba(34, 197, 94, 0.14); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.3); }
   .toast-err { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px; }
+  .modal-box { width: 100%; max-width: 480px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+  .modal-box h3 { margin: 0 0 6px; font-size: 16px; }
+  .modal-box p { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -1706,6 +1710,27 @@ async function openSettingsView(flashMsg = null) {
         </div>
       </div>
 
+      <div id="edit-modal" class="modal-backdrop">
+        <div class="modal-box">
+          <h3 id="em-title">Edit Item</h3>
+          <p id="em-sub"></p>
+          <form id="em-form">
+            <div class="field-row">
+              <label>Name (Label)</label>
+              <input id="em-name" type="text" placeholder="e.g. Suyel PC / Webshare Acc 1" maxlength="60" />
+            </div>
+            <div class="field-row">
+              <label id="em-url-label">URL</label>
+              <input id="em-url" type="text" style="font-family:var(--mono);" />
+            </div>
+            <div class="btn-row" style="justify-content:flex-end; margin-top:14px;">
+              <button type="button" id="em-cancel">Cancel</button>
+              <button type="submit" class="primary">Save Changes</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <div id="settings-toast" class="toast-msg"></div>
 
       <section id="backup-card" class="cluster-card" style="display:none;">
@@ -1912,21 +1937,55 @@ async function openSettingsView(flashMsg = null) {
         openSettingsView(`Worker node ${url} turned ${d.enabled ? "ON" : "OFF"}!`);
       };
     });
+    const emModal = document.getElementById("edit-modal");
+    const emTitle = document.getElementById("em-title");
+    const emSub = document.getElementById("em-sub");
+    const emName = document.getElementById("em-name");
+    const emUrl = document.getElementById("em-url");
+    const emUrlLabel = document.getElementById("em-url-label");
+    let emSubmitHandler = null;
+    document.getElementById("em-cancel").onclick = () => { emModal.style.display = "none"; };
+    emModal.onclick = (e) => { if (e.target === emModal) emModal.style.display = "none"; };
+    document.getElementById("em-form").onsubmit = async (e) => {
+      e.preventDefault();
+      if (emSubmitHandler) await emSubmitHandler(emName.value.trim(), emUrl.value.trim());
+    };
+    const openEditModal = ({ title, sub, name, url, urlLabel, urlPlaceholder, urlRequired, onSave }) => {
+      emTitle.textContent = title;
+      emSub.textContent = sub;
+      emName.value = name || "";
+      emUrl.value = url || "";
+      emUrlLabel.textContent = urlLabel || "URL";
+      emUrl.placeholder = urlPlaceholder || "";
+      emUrl.required = Boolean(urlRequired);
+      emSubmitHandler = onSave;
+      emModal.style.display = "flex";
+      emName.focus();
+    };
+
     main.querySelectorAll(".edit-node-btn").forEach((b) => {
-      b.onclick = async () => {
+      b.onclick = () => {
         const oldUrl = b.getAttribute("data-url");
         const oldName = b.getAttribute("data-name") || "";
-        const newName = prompt("Worker Node Name (for easy identification):", oldName);
-        if (newName === null) return;
-        const newUrl = prompt("Worker Node URL:", oldUrl);
-        if (newUrl === null || !newUrl.trim()) return;
-        const r = await fetch("/admin/nodes/edit", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ old_url: oldUrl, new_url: newUrl.trim(), name: newName.trim() }),
+        openEditModal({
+          title: "Edit Worker Node",
+          sub: "Update display name and/or worker node URL (applies live).",
+          name: oldName,
+          url: oldUrl,
+          urlLabel: "Worker Node URL",
+          urlPlaceholder: "https://node5.goldenmarkstore.com",
+          urlRequired: true,
+          onSave: async (newName, newUrl) => {
+            const r = await fetch("/admin/nodes/edit", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ old_url: oldUrl, new_url: newUrl, name: newName }),
+            });
+            const d = await r.json();
+            if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
+            emModal.style.display = "none";
+            openSettingsView(`Updated worker node: ${newName || newUrl}!`);
+          },
         });
-        const d = await r.json();
-        if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
-        openSettingsView(`Updated worker node: ${newName.trim() || newUrl.trim()}!`);
       };
     });
     main.querySelectorAll(".rm-node-btn").forEach((b) => {
@@ -1966,22 +2025,30 @@ async function openSettingsView(flashMsg = null) {
       };
     });
     main.querySelectorAll(".edit-proxy-btn").forEach((b) => {
-      b.onclick = async () => {
+      b.onclick = () => {
         const idx = Number(b.getAttribute("data-idx"));
         const enabled = b.getAttribute("data-enabled") === "1";
         const masked = b.getAttribute("data-masked") || "";
         const oldName = b.getAttribute("data-name") || "";
-        const newName = prompt("Proxy Name (e.g. Webshare Acc 1):", oldName);
-        if (newName === null) return;
-        const newUrl = prompt(`New Proxy URL (leave blank to keep current: ${masked}):`, "");
-        if (newUrl === null) return;
-        const r = await fetch("/admin/proxies/edit", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ index: idx, enabled, new_url: newUrl.trim(), name: newName.trim() }),
+        openEditModal({
+          title: `Edit Proxy #${idx + 1}`,
+          sub: `Current: ${masked}. Leave URL blank to keep existing proxy URL & only update Name.`,
+          name: oldName,
+          url: "",
+          urlLabel: "New Proxy URL (optional)",
+          urlPlaceholder: "http://username:password@p.webshare.io:80",
+          urlRequired: false,
+          onSave: async (newName, newUrl) => {
+            const r = await fetch("/admin/proxies/edit", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ index: idx, enabled, new_url: newUrl, name: newName }),
+            });
+            const d = await r.json();
+            if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
+            emModal.style.display = "none";
+            openSettingsView(`Updated proxy${newName ? ": " + newName : ""}!`);
+          },
         });
-        const d = await r.json();
-        if (!d.ok) return showSettingsToast(d.error || "Edit failed", false);
-        openSettingsView(`Updated proxy${newName.trim() ? ": " + newName.trim() : ""}!`);
       };
     });
     main.querySelectorAll(".rm-proxy-btn").forEach((b) => {
