@@ -27,17 +27,46 @@ RETRY_BACKOFF = 2          # seconds, multiplied by the attempt number
 # Supports a single proxy URL OR multiple comma-separated proxy URLs
 # (rotates round-robin across healthy proxies only; skips offline/cooldown proxies).
 _RAW_PROXY = os.environ.get("AMAZON_PROXY") or ""
-AMAZON_PROXIES = [p.strip().rstrip("/") for p in _RAW_PROXY.split(",") if p.strip()]
+_ENV_PROXIES = [p.strip().rstrip("/") for p in _RAW_PROXY.split(",") if p.strip()]
+_ENV_PROXY_COOLDOWN = float(os.environ.get("PROXY_COOLDOWN_SECONDS", "1800"))
+AMAZON_PROXIES = list(_ENV_PROXIES)
 AMAZON_PROXY = AMAZON_PROXIES[0] if AMAZON_PROXIES else None
-PROXY_COOLDOWN_SECONDS = float(os.environ.get("PROXY_COOLDOWN_SECONDS", "1800"))
+PROXY_COOLDOWN_SECONDS = _ENV_PROXY_COOLDOWN
 
 _proxy_lock = threading.Lock()
 _proxy_idx = 0
 _proxy_info = {}  # url -> {state, cooldown_until (wall time), latency_ms, ok, fail, last_error}
+_runtime_ver = 0.0
+
+
+def reload_runtime_settings():
+    """Hot-reload AMAZON_PROXIES and PROXY_COOLDOWN_SECONDS from SQLite if changed."""
+    global AMAZON_PROXIES, AMAZON_PROXY, PROXY_COOLDOWN_SECONDS, _runtime_ver
+    try:
+        import cache as _cache
+        saved = _cache.kv_get("runtime_settings")
+        if not isinstance(saved, dict):
+            return
+        ver = float(saved.get("version") or 0.0)
+        if ver == _runtime_ver:
+            return
+        _runtime_ver = ver
+        if saved.get("reset"):
+            AMAZON_PROXIES[:] = list(_ENV_PROXIES)
+            PROXY_COOLDOWN_SECONDS = _ENV_PROXY_COOLDOWN
+        else:
+            if "amazon_proxies" in saved and isinstance(saved["amazon_proxies"], list):
+                AMAZON_PROXIES[:] = [str(p).strip().rstrip("/") for p in saved["amazon_proxies"] if str(p).strip()]
+            if "proxy_cooldown_seconds" in saved and saved["proxy_cooldown_seconds"] is not None:
+                PROXY_COOLDOWN_SECONDS = float(saved["proxy_cooldown_seconds"])
+        AMAZON_PROXY = AMAZON_PROXIES[0] if AMAZON_PROXIES else None
+    except Exception:
+        pass
 
 
 def _load_proxy_info():
     """Sync per-proxy state from shared SQLite so all cPanel worker processes see it."""
+    reload_runtime_settings()
     try:
         import cache as _cache
         saved = _cache.kv_get("proxy_state")
@@ -122,13 +151,13 @@ def mark_proxy_blocked(url, reason):
 def next_amazon_proxy():
     """Return the next healthy proxy URL in round-robin order (skips offline/cooldown proxies)."""
     global _proxy_idx
-    if not AMAZON_PROXIES:
-        return None
-    if len(AMAZON_PROXIES) == 1:
-        return AMAZON_PROXIES[0]
-    now = time.time()
     with _proxy_lock:
         _load_proxy_info()
+        if not AMAZON_PROXIES:
+            return None
+        if len(AMAZON_PROXIES) == 1:
+            return AMAZON_PROXIES[0]
+        now = time.time()
         healthy = [u for u in AMAZON_PROXIES if _pinfo(u)["cooldown_until"] <= now]
         pool = healthy if healthy else AMAZON_PROXIES
         proxy = pool[_proxy_idx % len(pool)]

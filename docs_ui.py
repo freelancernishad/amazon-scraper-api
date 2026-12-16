@@ -736,6 +736,23 @@ DOCS_HTML = r"""<!DOCTYPE html>
   .j-num { color: #fbbf24; }
   .j-bool { color: #f472b6; }
   .j-null { color: #94a3b8; }
+  .auth-card { max-width: 440px; margin: 40px auto; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 24px; }
+  .auth-card h2 { margin: 0 0 6px; font-size: 18px; }
+  .auth-card p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+  .field-row { margin-bottom: 12px; }
+  .field-row label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+  .field-row input, .field-row select { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 9px 11px; border-radius: 6px; font-size: 13px; outline: none; }
+  .field-row input:focus { border-color: var(--accent); }
+  .list-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 9px 12px; margin-bottom: 8px; font-family: var(--mono); font-size: 12.5px; }
+  .add-row { display: flex; gap: 8px; margin-top: 10px; }
+  .add-row input { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 8px 11px; border-radius: 6px; font-size: 13px; font-family: var(--mono); outline: none; }
+  .add-row input:focus { border-color: var(--accent); }
+  .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+  .btn-danger:hover { background: rgba(239, 68, 68, 0.25); }
+  .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .toast-msg { padding: 10px 14px; border-radius: 7px; font-size: 13px; margin-bottom: 14px; display: none; }
+  .toast-ok { background: rgba(34, 197, 94, 0.14); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.3); }
+  .toast-err { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
 </style>
 </head>
 <body>
@@ -753,6 +770,10 @@ DOCS_HTML = r"""<!DOCTYPE html>
       <button type="button" id="menu-servers" class="menu-btn">
         <span>Servers &amp; Cooldowns</span>
         <span class="pill" id="menu-cd-badge">Test</span>
+      </button>
+      <button type="button" id="menu-settings" class="menu-btn">
+        <span>Admin Settings</span>
+        <span class="pill" id="menu-auth-badge">Auth</span>
       </button>
     </div>
     <div class="filter-box">
@@ -1100,8 +1121,10 @@ function startAutoRefresh(fn) {
 function updateMenuHighlight() {
   const mOv = document.getElementById("menu-overview");
   const mSv = document.getElementById("menu-servers");
+  const mSt = document.getElementById("menu-settings");
   if (mOv) mOv.classList.toggle("active", ACTIVE_VIEW === "overview");
   if (mSv) mSv.classList.toggle("active", ACTIVE_VIEW === "servers");
+  if (mSt) mSt.classList.toggle("active", ACTIVE_VIEW === "settings");
 }
 
 function fmtDuration(sec) {
@@ -1557,9 +1580,301 @@ async function openServersView(silent = false) {
   }
 }
 
+function showSettingsToast(msg, ok = true) {
+  const el = document.getElementById("settings-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = "toast-msg " + (ok ? "toast-ok" : "toast-err");
+  el.style.display = "block";
+}
+
+function updateAuthBadge(auth) {
+  const b = document.getElementById("menu-auth-badge");
+  if (!b || !auth) return;
+  if (auth.authenticated) {
+    b.textContent = "Admin";
+    b.style.color = "var(--green)";
+  } else if (auth.needs_setup) {
+    b.textContent = "Setup";
+    b.style.color = "#fbbf24";
+  } else {
+    b.textContent = "Login";
+    b.style.color = "var(--muted)";
+  }
+}
+
+async function openSettingsView(flashMsg = null) {
+  ACTIVE_VIEW = "settings";
+  ACTIVE = null;
+  stopAutoRefresh();
+  updateMenuHighlight();
+  window.location.hash = "#settings";
+  if (SPEC) renderNav(document.getElementById("filter").value);
+  const main = document.getElementById("main");
+  main.innerHTML = `<p style="color: var(--muted)">Checking authentication…</p>`;
+
+  try {
+    const aResp = await fetch("/admin/auth/status");
+    const auth = await aResp.json();
+    updateAuthBadge(auth);
+
+    if (auth.needs_setup) {
+      main.innerHTML = `
+        <div class="auth-card">
+          <h2>First-Time Admin Setup</h2>
+          <p>Create an admin username &amp; password to unlock live Worker Nodes, Proxy, and Environment management (saved securely in SQLite).</p>
+          <div id="settings-toast" class="toast-msg"></div>
+          <form id="setup-form">
+            <div class="field-row"><label>Username</label><input id="su-user" type="text" value="admin" required /></div>
+            <div class="field-row"><label>Password (min 6 chars)</label><input id="su-pass" type="password" placeholder="Enter strong password" required minlength="6" /></div>
+            <div class="field-row"><label>Confirm Password</label><input id="su-pass2" type="password" placeholder="Repeat password" required minlength="6" /></div>
+            <button type="submit" class="primary" style="width:100%; margin-top:6px;">Create Admin Account &amp; Login</button>
+          </form>
+        </div>`;
+      document.getElementById("setup-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const u = document.getElementById("su-user").value.trim();
+        const p1 = document.getElementById("su-pass").value;
+        const p2 = document.getElementById("su-pass2").value;
+        if (p1 !== p2) return showSettingsToast("Passwords do not match.", false);
+        const r = await fetch("/admin/auth/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: u, password: p1 }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Setup failed", false);
+        openSettingsView("Admin account created & logged in!");
+      };
+      return;
+    }
+
+    if (!auth.authenticated) {
+      main.innerHTML = `
+        <div class="auth-card">
+          <h2>Admin Login</h2>
+          <p>Sign in to add/remove Worker Nodes, Proxies, and update live runtime settings without touching cPanel.</p>
+          <div id="settings-toast" class="toast-msg"></div>
+          <form id="login-form">
+            <div class="field-row"><label>Username</label><input id="li-user" type="text" value="admin" required /></div>
+            <div class="field-row"><label>Password</label><input id="li-pass" type="password" placeholder="Admin password" required /></div>
+            <button type="submit" class="primary" style="width:100%; margin-top:6px;">Sign In</button>
+          </form>
+        </div>`;
+      document.getElementById("login-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const r = await fetch("/admin/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("li-user").value.trim(),
+            password: document.getElementById("li-pass").value,
+          }),
+        });
+        const d = await r.json();
+        if (!d.ok) return showSettingsToast(d.error || "Login failed", false);
+        openSettingsView("Logged in successfully!");
+      };
+      return;
+    }
+
+    const sResp = await fetch("/admin/settings");
+    const sData = await sResp.json();
+    if (!sData.ok) return openSettingsView();
+    const s = sData.settings;
+
+    main.innerHTML = `
+      <div class="header-row" style="margin-bottom: 16px;">
+        <div>
+          <h2 class="ep-title">Admin Settings &amp; Live Env Manager</h2>
+          <p class="ep-summary">Signed in as <strong>${escHtml(auth.username || "admin")}</strong> · Changes apply live across all cPanel processes instantly (no restart needed).</p>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="st-reset-btn">Reset to Env Defaults</button>
+          <button type="button" id="st-logout-btn" class="btn-danger">Logout</button>
+        </div>
+      </div>
+
+      <div id="settings-toast" class="toast-msg"></div>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Worker Nodes (WORKER_NODES — ${s.worker_nodes.length})</h2>
+          <span style="font-size:12px; color:var(--muted)">PCs, Laptops, or Android Termux nodes via Cloudflare Tunnel</span>
+        </div>
+        <div id="nodes-list">
+          ${s.worker_nodes.length ? s.worker_nodes.map((u) => `
+            <div class="list-item">
+              <span>${escHtml(u)}</span>
+              <button type="button" class="btn-danger rm-node-btn" data-url="${escHtml(u)}">Remove</button>
+            </div>
+          `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No worker nodes configured yet.</p>'}
+        </div>
+        <div class="add-row">
+          <input id="new-node-url" type="url" placeholder="https://node5.goldenmarkstore.com" />
+          <button type="button" id="add-node-btn" class="primary">Add Worker Node</button>
+        </div>
+      </section>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Configured Proxies (AMAZON_PROXY — ${s.proxies.length})</h2>
+          <span style="font-size:12px; color:var(--muted)">Passwords are always masked in UI &amp; logs</span>
+        </div>
+        <div id="proxies-list">
+          ${s.proxies.length ? s.proxies.map((p) => `
+            <div class="list-item">
+              <span>#${p.index + 1} · ${escHtml(p.masked)}</span>
+              <button type="button" class="btn-danger rm-proxy-btn" data-idx="${p.index}">Remove</button>
+            </div>
+          `).join("") : '<p style="color:var(--muted); margin:0 0 8px;">No proxies configured yet.</p>'}
+        </div>
+        <div class="add-row">
+          <input id="new-proxy-url" type="text" placeholder="http://username:password@p.webshare.io:80" />
+          <button type="button" id="add-proxy-btn" class="primary">Add Proxy</button>
+        </div>
+      </section>
+
+      <section class="cluster-card">
+        <div class="card-head">
+          <h2>Cooldown, Health Check &amp; Routing Settings</h2>
+          <span style="font-size:12px; color:var(--muted)">${s.has_db_overrides ? "Active DB overrides" : "Using cPanel ENV defaults"}</span>
+        </div>
+        <form id="env-form">
+          <div class="settings-grid">
+            <div class="field-row"><label>LOCAL_COOLDOWN_SECONDS (cPanel)</label><input id="st-local-cd" type="number" min="30" max="86400" value="${s.local_cooldown_seconds}" /></div>
+            <div class="field-row"><label>WORKER_COOLDOWN_SECONDS</label><input id="st-worker-cd" type="number" min="30" max="86400" value="${s.worker_cooldown_seconds}" /></div>
+            <div class="field-row"><label>PROXY_COOLDOWN_SECONDS</label><input id="st-proxy-cd" type="number" min="30" max="86400" value="${s.proxy_cooldown_seconds}" /></div>
+            <div class="field-row"><label>AMAZON_CHECK_INTERVAL (seconds)</label><input id="st-check-int" type="number" min="60" max="86400" value="${s.amazon_check_interval}" /></div>
+            <div class="field-row"><label>WORKER_HEALTH_TIMEOUT (seconds)</label><input id="st-health-to" type="number" min="2" max="30" value="${s.worker_health_timeout}" /></div>
+            <div class="field-row"><label>AMAZON_CHECK_ASIN</label><input id="st-check-asin" type="text" maxlength="10" value="${escHtml(s.amazon_check_asin)}" /></div>
+            <div class="field-row">
+              <label>WORKER_FALLBACK_LOCAL</label>
+              <select id="st-fallback">
+                <option value="true" ${s.worker_fallback_local ? "selected" : ""}>true (Use cPanel if workers fail)</option>
+                <option value="false" ${!s.worker_fallback_local ? "selected" : ""}>false (Workers only)</option>
+              </select>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:12px;">
+            <button type="submit" class="primary">Save &amp; Apply Live</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="cluster-card">
+        <div class="card-head"><h2>Change Admin Credentials</h2></div>
+        <form id="pwd-form">
+          <div class="settings-grid">
+            <div class="field-row"><label>Current Password</label><input id="pw-cur" type="password" required /></div>
+            <div class="field-row"><label>New Username</label><input id="pw-user" type="text" value="${escHtml(auth.username || "admin")}" required /></div>
+            <div class="field-row"><label>New Password (min 6 chars)</label><input id="pw-new" type="password" minlength="6" required /></div>
+          </div>
+          <button type="submit" style="margin-top:8px;">Update Credentials</button>
+        </form>
+      </section>
+    `;
+
+    if (flashMsg) showSettingsToast(flashMsg, true);
+
+    document.getElementById("st-logout-btn").onclick = async () => {
+      await fetch("/admin/auth/logout", { method: "POST" });
+      openSettingsView();
+    };
+    document.getElementById("st-reset-btn").onclick = async () => {
+      if (!confirm("Reset all UI overrides and revert to cPanel environment variables?")) return;
+      const r = await fetch("/admin/settings/reset", { method: "POST" });
+      const d = await r.json();
+      if (d.ok) openSettingsView("Reverted to cPanel environment defaults!");
+    };
+    document.getElementById("add-node-btn").onclick = async () => {
+      const inp = document.getElementById("new-node-url");
+      const url = inp.value.trim();
+      if (!url) return showSettingsToast("Please enter a worker node URL.", false);
+      const r = await fetch("/admin/nodes/add", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+      });
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Failed to add node", false);
+      openSettingsView(`Added worker node: ${url}`);
+    };
+    main.querySelectorAll(".rm-node-btn").forEach((b) => {
+      b.onclick = async () => {
+        const url = b.getAttribute("data-url");
+        if (!confirm(`Remove worker node ${url}?`)) return;
+        const r = await fetch("/admin/nodes/remove", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+        });
+        const d = await r.json();
+        if (d.ok) openSettingsView(`Removed worker node: ${url}`);
+      };
+    });
+    document.getElementById("add-proxy-btn").onclick = async () => {
+      const inp = document.getElementById("new-proxy-url");
+      const url = inp.value.trim();
+      if (!url) return showSettingsToast("Please enter a proxy URL.", false);
+      const r = await fetch("/admin/proxies/add", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
+      });
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Failed to add proxy", false);
+      openSettingsView("Added new proxy & applied live!");
+    };
+    main.querySelectorAll(".rm-proxy-btn").forEach((b) => {
+      b.onclick = async () => {
+        const idx = Number(b.getAttribute("data-idx"));
+        if (!confirm(`Remove Proxy #${idx + 1}?`)) return;
+        const r = await fetch("/admin/proxies/remove", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ index: idx }),
+        });
+        const d = await r.json();
+        if (d.ok) openSettingsView(`Removed Proxy #${idx + 1}!`);
+      };
+    });
+    document.getElementById("env-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await fetch("/admin/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          local_cooldown_seconds: Number(document.getElementById("st-local-cd").value),
+          worker_cooldown_seconds: Number(document.getElementById("st-worker-cd").value),
+          proxy_cooldown_seconds: Number(document.getElementById("st-proxy-cd").value),
+          amazon_check_interval: Number(document.getElementById("st-check-int").value),
+          worker_health_timeout: Number(document.getElementById("st-health-to").value),
+          amazon_check_asin: document.getElementById("st-check-asin").value.trim().toUpperCase(),
+          worker_fallback_local: document.getElementById("st-fallback").value === "true",
+        }),
+      });
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Failed to save settings", false);
+      showSettingsToast("Settings saved & applied live across all processes!", true);
+    };
+    document.getElementById("pwd-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await fetch("/admin/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          current_password: document.getElementById("pw-cur").value,
+          new_username: document.getElementById("pw-user").value.trim(),
+          new_password: document.getElementById("pw-new").value,
+        }),
+      });
+      const d = await r.json();
+      if (!d.ok) return showSettingsToast(d.error || "Failed to update credentials", false);
+      openSettingsView("Admin credentials updated!");
+    };
+  } catch (err) {
+    main.innerHTML = `<div class="cluster-card"><div class="card-head"><h2>Admin Settings</h2><span class="status-pill status-err">Failed to load /admin/auth/status</span></div></div>`;
+  }
+}
+
 async function init() {
   document.getElementById("menu-overview").onclick = () => openOverviewView(false);
   document.getElementById("menu-servers").onclick = () => openServersView(false);
+  document.getElementById("menu-settings").onclick = () => openSettingsView();
+  fetch("/admin/auth/status").then((r) => r.json()).then(updateAuthBadge).catch(() => {});
   const resp = await fetch("/docs/spec.json");
   SPEC = await resp.json();
   document.getElementById("ep-count").textContent =
@@ -1568,6 +1883,8 @@ async function init() {
   const hash = window.location.hash;
   if (hash === "#servers") {
     openServersView(false);
+  } else if (hash === "#settings") {
+    openSettingsView();
   } else if (hash && hash.startsWith("#/")) {
     const ep = SPEC.endpoints.find((e) => e.path === hash.slice(1));
     if (ep) {

@@ -57,15 +57,24 @@ def _parse_nodes():
     return nodes
 
 
-NODES = _parse_nodes()
-FALLBACK_LOCAL = os.environ.get("WORKER_FALLBACK_LOCAL", "true").strip().lower() not in ("0", "false", "no", "off")
+_ENV_NODES = _parse_nodes()
+_ENV_FALLBACK_LOCAL = os.environ.get("WORKER_FALLBACK_LOCAL", "true").strip().lower() not in ("0", "false", "no", "off")
+_ENV_LOCAL_COOLDOWN = float(os.environ.get("LOCAL_COOLDOWN_SECONDS", "1800"))
+_ENV_WORKER_COOLDOWN = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "900"))
+_ENV_HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "8"))
+_ENV_AMAZON_CHECK_INTERVAL = float(os.environ.get("AMAZON_CHECK_INTERVAL", "600"))
+_ENV_AMAZON_CHECK_ASIN = (os.environ.get("AMAZON_CHECK_ASIN") or "B07QSFHT27").strip().upper()
+
+NODES = list(_ENV_NODES)
+FALLBACK_LOCAL = _ENV_FALLBACK_LOCAL
 READ_TIMEOUT = float(os.environ.get("WORKER_READ_TIMEOUT", "45"))
-LOCAL_COOLDOWN_SECONDS = float(os.environ.get("LOCAL_COOLDOWN_SECONDS", "1800"))
-WORKER_COOLDOWN_SECONDS = float(os.environ.get("WORKER_COOLDOWN_SECONDS", "900"))
+LOCAL_COOLDOWN_SECONDS = _ENV_LOCAL_COOLDOWN
+WORKER_COOLDOWN_SECONDS = _ENV_WORKER_COOLDOWN
 HEALTH_INTERVAL = float(os.environ.get("WORKER_HEALTH_INTERVAL", "30"))
-HEALTH_TIMEOUT = float(os.environ.get("WORKER_HEALTH_TIMEOUT", "8"))
-AMAZON_CHECK_INTERVAL = float(os.environ.get("AMAZON_CHECK_INTERVAL", "600"))
-AMAZON_CHECK_ASIN = (os.environ.get("AMAZON_CHECK_ASIN") or "B07QSFHT27").strip().upper()
+HEALTH_TIMEOUT = _ENV_HEALTH_TIMEOUT
+AMAZON_CHECK_INTERVAL = _ENV_AMAZON_CHECK_INTERVAL
+AMAZON_CHECK_ASIN = _ENV_AMAZON_CHECK_ASIN
+_runtime_ver = 0.0
 
 _lock = threading.Lock()
 _probe_lock = threading.Lock()
@@ -84,10 +93,51 @@ _local_stats = {
 }
 
 
+def reload_runtime_settings():
+    """Hot-reload WORKER_NODES and cooldown/check intervals from SQLite across all processes."""
+    global FALLBACK_LOCAL, LOCAL_COOLDOWN_SECONDS, WORKER_COOLDOWN_SECONDS
+    global HEALTH_TIMEOUT, AMAZON_CHECK_INTERVAL, AMAZON_CHECK_ASIN, _runtime_ver
+    config.reload_runtime_settings()
+    try:
+        saved = cache.kv_get("runtime_settings")
+        if not isinstance(saved, dict):
+            return
+        ver = float(saved.get("version") or 0.0)
+        if ver == _runtime_ver:
+            return
+        _runtime_ver = ver
+        if saved.get("reset"):
+            NODES[:] = list(_ENV_NODES)
+            FALLBACK_LOCAL = _ENV_FALLBACK_LOCAL
+            LOCAL_COOLDOWN_SECONDS = _ENV_LOCAL_COOLDOWN
+            WORKER_COOLDOWN_SECONDS = _ENV_WORKER_COOLDOWN
+            HEALTH_TIMEOUT = _ENV_HEALTH_TIMEOUT
+            AMAZON_CHECK_INTERVAL = _ENV_AMAZON_CHECK_INTERVAL
+            AMAZON_CHECK_ASIN = _ENV_AMAZON_CHECK_ASIN
+            return
+        if "worker_nodes" in saved and isinstance(saved["worker_nodes"], list):
+            NODES[:] = [str(u).strip().rstrip("/") for u in saved["worker_nodes"] if str(u).strip().startswith(("http://", "https://"))]
+        if "worker_fallback_local" in saved:
+            FALLBACK_LOCAL = bool(saved["worker_fallback_local"])
+        if "local_cooldown_seconds" in saved and saved["local_cooldown_seconds"] is not None:
+            LOCAL_COOLDOWN_SECONDS = float(saved["local_cooldown_seconds"])
+        if "worker_cooldown_seconds" in saved and saved["worker_cooldown_seconds"] is not None:
+            WORKER_COOLDOWN_SECONDS = float(saved["worker_cooldown_seconds"])
+        if "worker_health_timeout" in saved and saved["worker_health_timeout"] is not None:
+            HEALTH_TIMEOUT = float(saved["worker_health_timeout"])
+        if "amazon_check_interval" in saved and saved["amazon_check_interval"] is not None:
+            AMAZON_CHECK_INTERVAL = float(saved["amazon_check_interval"])
+        if "amazon_check_asin" in saved and saved["amazon_check_asin"]:
+            AMAZON_CHECK_ASIN = str(saved["amazon_check_asin"]).strip().upper()
+    except Exception:
+        pass
+
+
 def _load_state_locked():
     """Load shared cluster state from SQLite so all cPanel Passenger worker
     processes see the exact same cooldowns, online states, and speeds."""
     global _last_probe, _last_amazon_check, _local_cooldown_until, _check_started_at
+    reload_runtime_settings()
     saved = cache.kv_get("worker_pool_state")
     if not isinstance(saved, dict):
         return
@@ -122,6 +172,7 @@ def _save_state_locked():
 
 
 def enabled():
+    reload_runtime_settings()
     return bool(NODES)
 
 

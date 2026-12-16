@@ -15,8 +15,10 @@ from urllib.parse import urlencode
 
 from bottle import request, response, route
 
+import admin_auth
 import cache
 from cache import DontCache
+import config
 import docs_ui
 import worker_pool
 from amazon import image_search, influencers, products, rankings, schemas, search, sellers
@@ -462,6 +464,236 @@ def test_node():
     else:
         worker_pool._mark_blocked(target, last_res.get("error") or "Blocked")
     return json_response(last_res)
+
+
+def _admin_user():
+    tok = request.get_cookie(admin_auth.COOKIE_NAME)
+    return admin_auth.verify_session_token(tok)
+
+
+def _set_admin_cookie(username):
+    tok = admin_auth.create_session_token(username)
+    is_https = request.url.startswith("https://") or (request.get_header("X-Forwarded-Proto") or "").lower() == "https"
+    response.set_cookie(
+        admin_auth.COOKIE_NAME,
+        tok,
+        path="/",
+        max_age=admin_auth.SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=is_https,
+        samesite="Lax",
+    )
+
+
+def _json_body():
+    try:
+        data = request.json
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    try:
+        raw = request.body.read().decode("utf-8", "ignore")
+        parsed = json.loads(raw) if raw else {}
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _current_settings_payload():
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    proxies = [
+        {"index": i, "masked": admin_auth.mask_proxy_url(p), "id": f"proxy:{i}"}
+        for i, p in enumerate(config.AMAZON_PROXIES)
+    ]
+    return {
+        "worker_nodes": list(worker_pool.NODES),
+        "proxies": proxies,
+        "local_cooldown_seconds": int(worker_pool.LOCAL_COOLDOWN_SECONDS),
+        "worker_cooldown_seconds": int(worker_pool.WORKER_COOLDOWN_SECONDS),
+        "proxy_cooldown_seconds": int(config.PROXY_COOLDOWN_SECONDS),
+        "amazon_check_interval": int(worker_pool.AMAZON_CHECK_INTERVAL),
+        "worker_health_timeout": int(worker_pool.HEALTH_TIMEOUT),
+        "amazon_check_asin": worker_pool.AMAZON_CHECK_ASIN,
+        "worker_fallback_local": bool(worker_pool.FALLBACK_LOCAL),
+        "has_db_overrides": bool(admin_auth.get_runtime_settings() and not (admin_auth.get_runtime_settings() or {}).get("reset")),
+    }
+
+
+@route("/admin/auth/status", method="GET")
+def admin_auth_status():
+    user = _admin_user()
+    return json_response({
+        "authenticated": bool(user),
+        "needs_setup": admin_auth.needs_setup(),
+        "username": user,
+    })
+
+
+@route("/admin/auth/setup", method="POST")
+def admin_auth_setup():
+    body = _json_body()
+    username = (body.get("username") or "admin").strip()
+    password = body.get("password") or ""
+    ok, err = admin_auth.setup_admin(username, password)
+    if not ok:
+        return json_response({"ok": False, "error": err}, 400)
+    _set_admin_cookie(username)
+    return json_response({"ok": True, "username": username})
+
+
+@route("/admin/auth/login", method="POST")
+def admin_auth_login():
+    if admin_auth.needs_setup():
+        return json_response({"ok": False, "error": "Please complete first-time admin setup first.", "needs_setup": True}, 400)
+    body = _json_body()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    if not admin_auth.verify_credentials(username, password):
+        return json_response({"ok": False, "error": "Invalid username or password."}, 401)
+    _set_admin_cookie(username)
+    return json_response({"ok": True, "username": username})
+
+
+@route("/admin/auth/logout", method="POST")
+def admin_auth_logout():
+    response.delete_cookie(admin_auth.COOKIE_NAME, path="/")
+    return json_response({"ok": True})
+
+
+@route("/admin/auth/password", method="POST")
+def admin_auth_password():
+    user = _admin_user()
+    if not user:
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    body = _json_body()
+    ok, err = admin_auth.change_password(
+        body.get("current_password") or "",
+        body.get("new_password") or "",
+        body.get("new_username") or None,
+    )
+    if not ok:
+        return json_response({"ok": False, "error": err}, 400)
+    new_u = (body.get("new_username") or user).strip() or user
+    _set_admin_cookie(new_u)
+    return json_response({"ok": True, "username": new_u})
+
+
+@route("/admin/settings", method="GET")
+def admin_get_settings():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/settings", method="POST")
+def admin_update_settings():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    body = _json_body()
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    # Preserve existing nodes & proxies unless explicitly supplied
+    payload = dict(body)
+    if "worker_nodes" not in payload:
+        payload["worker_nodes"] = list(worker_pool.NODES)
+    if "amazon_proxies" not in payload:
+        payload["amazon_proxies"] = list(config.AMAZON_PROXIES)
+    admin_auth.save_runtime_settings(payload)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/nodes/add", method="POST")
+def admin_add_node():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    url = str(_json_body().get("url") or "").strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        return json_response({"ok": False, "error": "Node URL must start with http:// or https://"}, 400)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    nodes = list(worker_pool.NODES)
+    if url not in nodes:
+        nodes.append(url)
+    admin_auth.save_runtime_settings({
+        "worker_nodes": nodes,
+        "amazon_proxies": list(config.AMAZON_PROXIES),
+    })
+    worker_pool.reload_runtime_settings()
+    threading.Thread(target=worker_pool._probe_one, args=(url,), daemon=True).start()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/nodes/remove", method="POST")
+def admin_remove_node():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    url = str(_json_body().get("url") or "").strip().rstrip("/")
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    nodes = [u for u in worker_pool.NODES if u != url]
+    admin_auth.save_runtime_settings({
+        "worker_nodes": nodes,
+        "amazon_proxies": list(config.AMAZON_PROXIES),
+    })
+    worker_pool.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/proxies/add", method="POST")
+def admin_add_proxy():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    proxy_url = str(_json_body().get("url") or "").strip().rstrip("/")
+    if not proxy_url or "://" not in proxy_url:
+        return json_response({"ok": False, "error": "Proxy URL must include scheme, e.g. http://user:pass@host:port"}, 400)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    proxies = list(config.AMAZON_PROXIES)
+    if proxy_url not in proxies:
+        proxies.append(proxy_url)
+    admin_auth.save_runtime_settings({
+        "worker_nodes": list(worker_pool.NODES),
+        "amazon_proxies": proxies,
+    })
+    config.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/proxies/remove", method="POST")
+def admin_remove_proxy():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    body = _json_body()
+    try:
+        idx = int(body.get("index"))
+    except Exception:
+        return json_response({"ok": False, "error": "Valid proxy index is required"}, 400)
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    proxies = list(config.AMAZON_PROXIES)
+    if idx < 0 or idx >= len(proxies):
+        return json_response({"ok": False, "error": "Proxy index out of range"}, 400)
+    proxies.pop(idx)
+    admin_auth.save_runtime_settings({
+        "worker_nodes": list(worker_pool.NODES),
+        "amazon_proxies": proxies,
+    })
+    config.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
+
+
+@route("/admin/settings/reset", method="POST")
+def admin_reset_settings():
+    if not _admin_user():
+        return json_response({"ok": False, "error": "Unauthorized"}, 401)
+    admin_auth.reset_runtime_settings()
+    worker_pool.reload_runtime_settings()
+    config.reload_runtime_settings()
+    return json_response({"ok": True, "settings": _current_settings_payload()})
 
 
 @route("/docs", method="GET")
