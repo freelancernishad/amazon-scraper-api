@@ -761,6 +761,7 @@ def _request(country, method, path, *, params=None, data=None, json_body=None, h
         if delay:
             time.sleep(delay)
         sess = _sessions.borrow(key)
+        config.record_used_egress(getattr(sess, "proxy", None))
         if purpose == "page":
             _local.last = sess
         try:

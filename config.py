@@ -37,6 +37,54 @@ _proxy_lock = threading.Lock()
 _proxy_idx = 0
 _proxy_info = {}  # url -> {state, cooldown_until (wall time), latency_ms, ok, fail, last_error}
 _runtime_ver = 0.0
+_recent_egress = []  # list of (perf_counter_ts, proxy_url_or_none)
+
+
+def record_used_egress(proxy_url):
+    """Record the exact proxy URL (or None for Direct IP) used by a local Amazon request."""
+    now = time.perf_counter()
+    with _proxy_lock:
+        _recent_egress.append((now, proxy_url))
+        if len(_recent_egress) > 64:
+            del _recent_egress[:-32]
+
+
+def _short_proxy_label(url, proxy_names):
+    if not url:
+        return "cPanel Direct IP"
+    custom = (proxy_names.get(url) or "").strip()
+    if custom:
+        return f"cPanel · {custom}"
+    try:
+        idx = AMAZON_PROXIES.index(url)
+        return f"cPanel · Proxy #{idx + 1}"
+    except ValueError:
+        host = url.split("://", 1)[-1].split("@", 1)[-1].split("/", 1)[0]
+        return f"cPanel · {host}"
+
+
+def describe_recent_egress(since_ts):
+    """Return human-readable label of which proxy (or cPanel Direct IP) served a local request."""
+    proxy_names = {}
+    try:
+        import cache as _cache
+        rt = _cache.kv_get("runtime_settings")
+        if isinstance(rt, dict) and not rt.get("reset") and isinstance(rt.get("proxy_names"), dict):
+            proxy_names = rt["proxy_names"]
+    except Exception:
+        pass
+    with _proxy_lock:
+        used = [u for ts, u in _recent_egress if ts >= since_ts]
+    if not used:
+        return "cPanel Direct IP" if not AMAZON_PROXIES else "cPanel (Proxy)"
+    uniq = list(dict.fromkeys(used))
+    labels = [_short_proxy_label(u, proxy_names) for u in uniq]
+    if len(labels) == 1:
+        return labels[0]
+    if len(labels) == 2:
+        p2 = labels[1].replace("cPanel · ", "")
+        return f"{labels[0]}, {p2}"
+    return f"cPanel · {len(labels)} Proxies"
 
 
 def reload_runtime_settings():

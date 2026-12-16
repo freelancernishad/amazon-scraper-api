@@ -200,11 +200,12 @@ def handle(schema, impl, paginated):
                 continue
             _, body, store_in_cache, ms = res
             worker_pool.mark_local_ok(ms)
+            served_label = config.describe_recent_egress(req_t0)
             response.set_header("X-Cache", "MISS")
-            response.set_header("X-Served-By", "local")
+            response.set_header("X-Served-By", served_label)
             if store_in_cache and ttl > 0:
                 cache.set(cache_key, body, ttl)
-            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", "local")
+            _record_request(request.path, 200, (time.perf_counter() - req_t0) * 1000, "MISS", served_label)
             return body
         else:
             forwarded = worker_pool.forward_one(target, request.path, request.query_string)
